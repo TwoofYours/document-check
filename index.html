@@ -178,10 +178,25 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '18'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '19'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
+let versuche = 0;
 function startWorker(){
-  readyP = new Promise((res, rej) => {
+  readyP = einmalStarten().catch(async e => {
+    // iPhone: ist der Speicher noch von einer vorigen Sitzung belegt, schlägt der Start mit „out of memory“ fehl. Worker beenden, kurz warten, neu versuchen.
+    while (versuche < 3 && /memory|backend|wasm/i.test(e.message || '')) {
+      versuche++; try { worker && worker.terminate(); } catch {} pending.clear();
+      $('#stat').textContent = `Speicher wird freigegeben, neuer Versuch (${versuche}/3) …`;
+      await new Promise(r => setTimeout(r, 1500 * versuche));
+      try { return await einmalStarten(); } catch (e2) { e = e2; }
+    }
+    throw e;
+  });
+  readyP.catch(e => { $('#stat').innerHTML = 'Texterkennung nicht geladen: ' + esc(e.message) + (/memory/i.test(e.message) ? ' · Das iPhone hat gerade zu wenig freien Speicher: bitte andere Apps und Safari-Tabs schließen und <a href="javascript:location.reload()">neu laden</a>.' : ''); });
+}
+addEventListener('pagehide', () => { try { worker && worker.terminate(); } catch {} });
+function einmalStarten(){
+  return new Promise((res, rej) => {
     try { worker = new Worker('worker.js?v=' + APP_VERSION, {type:'module'}); } catch (e) { rej(e); return; }
     const sizes = {};
     worker.onmessage = e => {
@@ -197,7 +212,6 @@ function startWorker(){
     call({cmd:'init'}).then(() => { ready = true; $('#dot').classList.add('on'); $('#prog').style.width='100%'; setTimeout(() => $('#prog').parentElement.style.opacity = 0, 600);
       $('#stat').textContent = 'Texterkennung bereit, rechnet lokal'; res(); }, rej);
   });
-  readyP.catch(e => { $('#stat').textContent = 'Texterkennung nicht geladen: ' + e.message; });
 }
 function call(msg, transfer, step){ return new Promise((res, rej) => { const id = ++seq; pending.set(id, {res, rej, step}); worker.postMessage({id, ...msg}, transfer || []); }); }
 
