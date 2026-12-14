@@ -150,7 +150,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '7'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '8'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -276,6 +276,11 @@ const norm = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
 const loose = s => norm(s).replace(/O/g,'0').replace(/[IL]/g,'1').replace(/S/g,'5').replace(/B/g,'8').replace(/Z/g,'2');
 function lev(a, b){ const d = Array.from({length:b.length+1}, (_, i) => i); for (let i = 1; i <= a.length; i++) { let p = d[0]; d[0] = i; for (let j = 1; j <= b.length; j++) { const t = d[j]; d[j] = Math.min(d[j]+1, d[j-1]+1, p + (a[i-1] === b[j-1] ? 0 : 1)); p = t; } } return d[b.length]; }
 function match(soll, lines){
+  const m = match0(soll, lines);
+  if (m.fundstelle) { const n = norm(soll), hit = alleNummern([m.fundstelle]).find(c => norm(c.wert).includes(n) || n.includes(norm(c.wert))) || alleNummern([m.fundstelle])[0]; if (hit) m.bezeichnung = hit.bezeichnung; }
+  return m;
+}
+function match0(soll, lines){
   if (!soll) return {status:'keine_vorgabe', fundstelle:null};
   const n = norm(soll), f = loose(soll);
   for (const l of lines) if (norm(l).includes(n)) return {status:'gefunden', fundstelle:l};
@@ -451,15 +456,28 @@ async function analyseDoc(src, quad){
   busy(st, null);
 }
 function showDoc(r){
-  draw($('#d-stage'), r._canvas, r._tx.map(t => ({bbox:t.bbox, hit: r.abgleich.fundstelle === t.string, color:'rgba(120,120,110,.55)'})));
+  const view = draw($('#d-stage'), r._canvas, r._tx.map(t => ({bbox:t.bbox, hit: r.abgleich.fundstelle && r.abgleich.fundstelle.includes(t.string), color:'rgba(120,120,110,.55)'})));
+  view.style.cursor = 'pointer';
+  view.onclick = e => {
+    const b = view.getBoundingClientRect(), x = (e.clientX - b.left) / b.width * 1000, y = (e.clientY - b.top) / b.height * 1000;
+    const pad = 12, t = r._tx.filter(t => x >= t.bbox[0]-pad && x <= t.bbox[2]+pad && y >= t.bbox[1]-pad && y <= t.bbox[3]+pad)
+      .sort((a, c) => (a.bbox[2]-a.bbox[0])*(a.bbox[3]-a.bbox[1]) - (c.bbox[2]-c.bbox[0])*(c.bbox[3]-c.bbox[1]))[0];
+    if (!t) return;
+    const nums = alleNummern([t.string]);
+    if (!nums.length) { toast('In dieser Zeile steht keine Nummer'); return; }
+    // bei mehreren Nummern in der Zeile: die, die der getippten Stelle am nächsten liegt
+    const rel = (x - t.bbox[0]) / Math.max(1, t.bbox[2] - t.bbox[0]) * t.string.length;
+    const pick = nums.map(nn => ({nn, d: Math.abs(t.string.indexOf(nn.wert.split(' ').pop()) + nn.wert.length / 2 - rel)})).sort((a, c) => a.d - c.d)[0].nn;
+    $('#soll').value = pick.wert; store.set('documentcheck.soll', pick.wert); recheck(); toast(`${pick.bezeichnung}: ${pick.wert}`);
+  };
   const [cls, head] = VERD[r.abgleich.status], f = r.felder;
   const kv = (k, v) => v && v.length ? `<dt>${esc(k)}</dt><dd>${v.map(esc).join('<br>')}</dd>` : '';
   $('#d-out').innerHTML = `
     <div class="doctype">${esc(r.dokumentart)}</div>
     <p class="hint" style="margin:0">${r.sicherheit ? 'Erkannt an Schlüsselwörtern im Text, Sicherheit ' + Math.round(r.sicherheit*100) + ' %' : 'Keine typischen Schlüsselwörter gefunden'} · ${r.text.length} Textzeilen · ${r.dauer_ms} ms lokal</p>
-    <div class="verdict ${cls}"><b>${head}</b>${r.soll ? `<span>Soll: ${esc(r.soll)}</span>` : ''}${r.abgleich.fundstelle ? `<span>Fundstelle: „${esc(r.abgleich.fundstelle)}“</span>` : ''}${r.abgleich.grund ? `<span>${esc(r.abgleich.grund)}</span>` : ''}${r.abgleich.status === 'keine_vorgabe' ? `<span>Tippen Sie unten eine der gefundenen Nummern an oder geben Sie oben eine Soll-Nummer ein.</span>` : ''}${r.abgleich.aehnlichste ? `<span>Ähnlichste Nummer im Dokument: ${esc(r.abgleich.aehnlichste.wert)} (${esc(r.abgleich.aehnlichste.bezeichnung)}, ${r.abgleich.aehnlichste.abweichung} Zeichen anders)</span>` : ''}</div>
+    <div class="verdict ${cls}"><b>${head}</b>${r.soll ? `<span>Soll: ${esc(r.soll)}</span>` : ''}${r.abgleich.bezeichnung ? `<span>Im Dokument steht sie als: ${esc(r.abgleich.bezeichnung)}</span>` : ''}${r.abgleich.fundstelle ? `<span>Fundstelle: „${esc(r.abgleich.fundstelle)}“</span>` : ''}${r.abgleich.grund ? `<span>${esc(r.abgleich.grund)}</span>` : ''}${r.abgleich.status === 'keine_vorgabe' ? `<span>Tippen Sie eine Nummer an: in der Liste unten oder direkt im Bild oben. Oder geben Sie oben eine Soll-Nummer ein.</span>` : ''}${r.abgleich.aehnlichste ? `<span>Ähnlichste Nummer im Dokument: ${esc(r.abgleich.aehnlichste.wert)} (${esc(r.abgleich.aehnlichste.bezeichnung)}, ${r.abgleich.aehnlichste.abweichung} Zeichen anders)</span>` : ''}</div>
     <h3>Alle Nummern im Dokument (${f.alle_nummern.length})</h3>
-    <p class="hint" style="margin-top:0">Antippen übernimmt eine Nummer als Soll-Nummer.</p>
+    <p class="hint" style="margin-top:0">Antippen (hier oder direkt auf die Zeile im Bild) übernimmt eine Nummer als Soll-Nummer. Die Bezeichnung stammt aus dem Dokument selbst.</p>
     <ul class="list nums">${f.alle_nummern.map((n, i) => `<li><button type="button" data-n="${i}"><small>${esc(n.bezeichnung)}</small><b>${esc(n.wert)}</b></button></li>`).join('') || '<li><small>Keine Nummern erkannt</small></li>'}</ul>
     <h3>Ausgelesene Angaben</h3>
     <dl class="kv">${kv('Beschriftete Nummern', f.nummern.map(n => n.bezeichnung + ': ' + n.wert))}${kv('Datum', f.daten)}${kv('Beträge', f.betraege)}${kv('Kennzeichen', f.kennzeichen)}${!f.nummern.length && !f.daten.length && !f.betraege.length ? '<dt>–</dt><dd>Keine Felder erkannt</dd>' : ''}</dl>
