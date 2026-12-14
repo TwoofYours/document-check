@@ -73,6 +73,7 @@ pre{background:var(--plane);padding:12px;font-size:13px;line-height:1.45;margin:
 .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;font-size:15px;z-index:9;max-width:90vw}
 .toast[hidden]{display:none}
+.nums{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr))}.nums li{display:block;border:0;padding:0}.nums button{width:100%;display:grid;justify-items:start;gap:0;text-align:start;font-weight:500;padding:8px 12px}.nums small{color:var(--mute);font-size:13px}
 .copyarea{width:100%;min-height:140px;font-size:13px;margin-top:8px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -226,7 +227,8 @@ const TYPES = [
   {name:'Packliste', re:[/packliste|packing list/i]},
   {name:'Auftrag / Bestellung', re:[/auftragsbest[äa]tigung|bestellung|purchase order|transportauftrag|frachtauftrag/i]},
   {name:'Zolldokument', re:[/\bzoll|customs|\bMRN\b|\bT1\b|ausfuhrbegleit/i]},
-  {name:'Wiegeschein', re:[/wiegeschein|w[äa]geschein|weighing/i]}
+  {name:'Wiegeschein', re:[/wiegeschein|w[äa]geschein|weighing/i]},
+  {name:'Versicherungsdokument', re:[/versicherungs(schein|nummer|nehmer|police|bescheinigung)|beitragsrechnung|police/i, /versicherung/i, /\bbeitrag/i, /schadennummer|schadensnummer/i]}
 ];
 function classify(lines){
   const scores = TYPES.map(t => { let s = 0; lines.forEach((l, i) => t.re.forEach((r, k) => { if (r.test(l)) s += (k === 0 ? 2 : 1) * (i < 4 ? 2 : 1); })); return {name:t.name, s}; });
@@ -245,7 +247,28 @@ function fields(lines){
     for (const b of l.matchAll(/(\d{1,3}(?:[.\s]\d{3})*,\d{2})\s*(€|EUR)?/g)) betraege.add(b[1] + (b[2] ? ' €' : ''));
     const p = plateFrom([l]); if (p) kz.add(p);
   });
-  return {nummern, daten:[...daten], betraege:[...betraege], kennzeichen:[...kz]};
+  return {nummern, alle_nummern:alleNummern(lines), daten:[...daten], betraege:[...betraege], kennzeichen:[...kz]};
+}
+// Jede nummernartige Angabe (mind. 4 Ziffern), mit der Beschriftung davor
+function alleNummern(lines){
+  const out = [], seen = new Set();
+  const add = (label, wert) => { const k = norm(wert); if (!k || seen.has(k)) return; seen.add(k); out.push({bezeichnung: label, wert}); };
+  for (const l of lines) {
+    if (plateFrom([l])) continue;
+    const iban = l.match(/\bIBAN[:\s]*([A-Z]{2}\s?\d{2}(?:\s?[A-Z0-9]{2,4}){3,8})/i);
+    if (iban) { add('IBAN', iban[1].replace(/\s+/g,' ').trim()); continue; }
+    for (const m of l.matchAll(/[A-Z0-9][A-Z0-9\/.\-]*\d[A-Z0-9\/.\-]*/gi)) {
+      const t = m[0].replace(/[.\-\/]+$/,''), digits = (t.match(/\d/g) || []).length;
+      if (digits < 4 || /^\d{1,2}[.\/]\d{1,2}[.\/]\d{2,4}$/.test(t) || /^\d{1,3}(\.\d{3})+$/.test(t)) continue;
+      const before = l.slice(0, m.index), colon = before.lastIndexOf(':');
+      let label = (colon >= 0 ? before.slice(0, colon) : before).replace(/[:\s]+$/,'').trim();
+      // Kurzes Präfix direkt vor der Zahl (z. B. "KV 2026/…") gehört zur Nummer
+      const pre = (colon >= 0 ? before.slice(colon + 1) : '').trim();
+      const wert = /^[A-Z]{1,4}$/i.test(pre) ? pre + ' ' + t : t;
+      add(label.split(/\s+/).slice(-3).join(' ') || 'Nummer', wert);
+    }
+  }
+  return out;
 }
 const norm = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
 const loose = s => norm(s).replace(/O/g,'0').replace(/[IL]/g,'1').replace(/S/g,'5').replace(/B/g,'8').replace(/Z/g,'2');
@@ -254,15 +277,41 @@ function match(soll, lines){
   if (!soll) return {status:'keine_vorgabe', fundstelle:null};
   const n = norm(soll), f = loose(soll);
   for (const l of lines) if (norm(l).includes(n)) return {status:'gefunden', fundstelle:l};
+  for (let i = 0; i + 1 < lines.length; i++) if (norm(lines[i] + lines[i+1]).includes(n)) return {status:'gefunden', fundstelle:lines[i] + ' ' + lines[i+1]};
   for (const l of lines) if (loose(l).includes(f)) return {status:'pruefen', fundstelle:l, grund:'Gleiche Nummer bis auf leicht verwechselbare Zeichen (z. B. O/0, I/1)'};
   let best = null; const tol = f.length > 9 ? 2 : 1;
   for (const l of lines) { const L = loose(l); for (let k = Math.max(f.length - 1, 1); k <= f.length + 1; k++) for (let i = 0; i + k <= L.length; i++) { const dd = lev(f, L.slice(i, i + k)); if (dd <= tol && (!best || dd < best.d)) best = {d:dd, l}; } }
   if (best) return {status:'pruefen', fundstelle:best.l, grund:`Ähnliche Nummer (${best.d} Zeichen abweichend), bitte mit dem Original vergleichen`};
-  return {status:'nicht_gefunden', fundstelle:null};
+  let near = null;
+  for (const c of alleNummern(lines)) { const d = lev(f, loose(c.wert)); if (!near || d < near.abweichung) near = {wert:c.wert, bezeichnung:c.bezeichnung, abweichung:d}; }
+  return {status:'nicht_gefunden', fundstelle:null, aehnlichste: near && near.abweichung <= Math.ceil(f.length / 2) ? near : null};
 }
-async function dokument(src, soll){
-  const {result, ms, canvas} = await mirage(src, {sections:['text'], fields:['bbox','score'], max_text_lines:80}, {maxSide:1600, language:null});
-  const tx = (result.text || []).slice().sort((a,b) => (a.bbox[1]-b.bbox[1]) || (a.bbox[0]-b.bbox[0]));
+// Liest das Dokument in überlappenden Streifen: so findet die kleine Texterkennung deutlich mehr Zeilen
+async function lesen(src, onStep){
+  await readyP;
+  const base = rasterize(await toImage(src), 2400).canvas, W = base.width, H = base.height;
+  const sh = H > W * 0.7 ? Math.round(W * 0.55) : H, step = Math.round(sh * 0.8);
+  const ys = []; for (let y = 0; ; y += step) { if (y + sh >= H) { ys.push(Math.max(0, H - sh)); break; } ys.push(y); }
+  const lines = []; let ms = 0;
+  for (let i = 0; i < ys.length; i++) {
+    onStep && onStep(i + 1, ys.length);
+    const c = document.createElement('canvas'); c.width = W; c.height = sh; c.getContext('2d').drawImage(base, 0, ys[i], W, sh, 0, 0, W, sh);
+    const r = rasterize(c, 1800);
+    const d = await call({cmd:'describe', rgb:r.rgb, width:r.width, height:r.height, options:{sections:['text'], fields:['bbox','score'], max_text_lines:80}, language:null, keywords:null}, [r.rgb.buffer]);
+    ms += d.ms;
+    for (const t of d.result.text || []) {
+      const b = [t.bbox[0], Math.round((ys[i] + t.bbox[1] / 1000 * sh) / H * 1000), t.bbox[2], Math.round((ys[i] + t.bbox[3] / 1000 * sh) / H * 1000)];
+      const n = {string:t.string, score:t.score, bbox:b};
+      const dup = lines.findIndex(o => { const vy = Math.min(o.bbox[3], b[3]) - Math.max(o.bbox[1], b[1]), vx = Math.min(o.bbox[2], b[2]) - Math.max(o.bbox[0], b[0]);
+        return vy > 0.5 * Math.min(o.bbox[3]-o.bbox[1], b[3]-b[1]) && vx > 0.3 * Math.min(o.bbox[2]-o.bbox[0], b[2]-b[0]); });
+      if (dup < 0) lines.push(n); else if (n.string.length > lines[dup].string.length) lines[dup] = n;
+    }
+  }
+  return {tx: lines, ms, canvas: base};
+}
+async function dokument(src, soll, onStep){
+  const {tx: raw, ms, canvas} = await lesen(src, onStep);
+  const tx = raw.slice().sort((a,b) => (Math.abs(a.bbox[1]-b.bbox[1]) < 8 ? a.bbox[0]-b.bbox[0] : a.bbox[1]-b.bbox[1]));
   const lines = tx.map(t => t.string);
   const c = classify(lines), m = match((soll||'').trim(), lines);
   return {modul:'document-check', dokumentart:c.art, sicherheit:c.sicherheit, soll:(soll||'').trim() || null, abgleich:m, felder:fields(lines), text:lines, dauer_ms:ms, _canvas:canvas, _tx:tx};
@@ -276,7 +325,7 @@ const VERD = {gefunden:['v-ok','Nummer gefunden'], pruefen:['v-warn','Bitte prü
 async function analyseDoc(src){
   lastSrc = src; const st = $('#d-stage'); if (!st.querySelector('canvas.view')) st.innerHTML = '<div class="empty">Bild wird vorbereitet …</div>';
   busy(st, ready ? 'Mirage liest das Dokument …' : 'Warte auf Bildmodell …'); $('#d-out').innerHTML = '';
-  try { const r = await dokument(src, $('#soll').value); lastDoc = r; showDoc(r); }
+  try { const r = await dokument(src, $('#soll').value, (i, n) => busy(st, `Mirage liest Abschnitt ${i} von ${n} …`)); lastDoc = r; showDoc(r); }
   catch (e) { $('#d-out').innerHTML = `<p class="hint">Analyse fehlgeschlagen: ${esc(e.message)}</p>`; }
   busy(st, null);
 }
@@ -287,16 +336,22 @@ function showDoc(r){
   $('#d-out').innerHTML = `
     <div class="doctype">${esc(r.dokumentart)}</div>
     <p class="hint" style="margin:0">${r.sicherheit ? 'Erkannt an Schlüsselwörtern im Text, Sicherheit ' + Math.round(r.sicherheit*100) + ' %' : 'Keine typischen Schlüsselwörter gefunden'} · ${r.text.length} Textzeilen · ${r.dauer_ms} ms lokal</p>
-    <div class="verdict ${cls}"><b>${head}</b>${r.soll ? `<span>Soll: ${esc(r.soll)}</span>` : ''}${r.abgleich.fundstelle ? `<span>Fundstelle: „${esc(r.abgleich.fundstelle)}“</span>` : ''}${r.abgleich.grund ? `<span>${esc(r.abgleich.grund)}</span>` : ''}</div>
+    <div class="verdict ${cls}"><b>${head}</b>${r.soll ? `<span>Soll: ${esc(r.soll)}</span>` : ''}${r.abgleich.fundstelle ? `<span>Fundstelle: „${esc(r.abgleich.fundstelle)}“</span>` : ''}${r.abgleich.grund ? `<span>${esc(r.abgleich.grund)}</span>` : ''}${r.abgleich.aehnlichste ? `<span>Ähnlichste Nummer im Dokument: ${esc(r.abgleich.aehnlichste.wert)} (${esc(r.abgleich.aehnlichste.bezeichnung)}, ${r.abgleich.aehnlichste.abweichung} Zeichen anders)</span>` : ''}</div>
+    <h3>Alle Nummern im Dokument (${f.alle_nummern.length})</h3>
+    <p class="hint" style="margin-top:0">Antippen übernimmt eine Nummer als Soll-Nummer.</p>
+    <ul class="list nums">${f.alle_nummern.map((n, i) => `<li><button type="button" data-n="${i}"><small>${esc(n.bezeichnung)}</small><b>${esc(n.wert)}</b></button></li>`).join('') || '<li><small>Keine Nummern erkannt</small></li>'}</ul>
     <h3>Ausgelesene Angaben</h3>
-    <dl class="kv">${kv('Nummern', f.nummern.map(n => n.bezeichnung + ': ' + n.wert))}${kv('Datum', f.daten)}${kv('Beträge', f.betraege)}${kv('Kennzeichen', f.kennzeichen)}${!f.nummern.length && !f.daten.length && !f.betraege.length ? '<dt>–</dt><dd>Keine Felder erkannt</dd>' : ''}</dl>
+    <dl class="kv">${kv('Beschriftete Nummern', f.nummern.map(n => n.bezeichnung + ': ' + n.wert))}${kv('Datum', f.daten)}${kv('Beträge', f.betraege)}${kv('Kennzeichen', f.kennzeichen)}${!f.nummern.length && !f.daten.length && !f.betraege.length ? '<dt>–</dt><dd>Keine Felder erkannt</dd>' : ''}</dl>
     <div class="actions"><button class="pri" id="d-send" type="button">Ergebnis übergeben</button><button id="d-re" type="button">Mit neuer Soll-Nummer prüfen</button><button id="d-json" type="button">JSON kopieren</button></div>
-    <details><summary>Gelesener Text (${r.text.length} Zeilen)</summary><ol class="ocr">${r.text.map(l => `<li${l === r.abgleich.fundstelle ? ' class="hit"' : ''}>${esc(l)}</li>`).join('')}</ol></details>
+    <details open><summary>Gelesener Text (${r.text.length} Zeilen)</summary><ol class="ocr">${r.text.map(l => `<li${l === r.abgleich.fundstelle ? ' class="hit"' : ''}>${esc(l)}</li>`).join('')}</ol></details>
     <div class="note">Die Texterkennung von Mirage ist klein und nicht fehlerfrei. Bei „Bitte prüfen“ oder Rot das Original ansehen; schräge, unscharfe oder handschriftliche Belege werden schlechter gelesen.</div>`;
   $('#d-send').onclick = () => deliver(clean(r));
+  $('#d-out .nums').onclick = e => { const b = e.target.closest('[data-n]'); if (!b) return; $('#soll').value = f.alle_nummern[+b.dataset.n].wert; store.set('documentcheck.soll', $('#soll').value); recheck(); window.scrollTo({top: $('.verdict').offsetTop - 80, behavior:'smooth'}); };
   $('#d-json').onclick = () => copy(JSON.stringify(clean(r), null, 2));
   $('#d-re').onclick = () => { const x = clean(r); x.soll = $('#soll').value.trim() || null; x.abgleich = match(x.soll, r.text); Object.assign(r, x); showDoc(r); $('#soll').focus(); };
 }
+function recheck(){ if (!lastDoc) return; lastDoc.soll = $('#soll').value.trim() || null; lastDoc.abgleich = match(lastDoc.soll, lastDoc.text); showDoc(lastDoc); }
+let reT; $('#soll').addEventListener('input', () => { clearTimeout(reT); reT = setTimeout(recheck, 500); });
 const clean = r => Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith('_')));
 onPick($('#d-cam'), analyseDoc); onPick($('#d-file'), analyseDoc);
 
