@@ -1,8 +1,8 @@
 // Texterkennung im Hintergrund: PaddleOCR PP-OCRv5 (ONNX) mit onnxruntime-web, komplett lokal.
 //   {id, cmd:'init'} -> {id, ok}
 //   {id, cmd:'ocr', rgb, width, height} -> {id, ok, lines, ms}   (zwischendurch {id, step:[i,n]})
-import * as ort from './engine/ort.wasm.min.mjs?v=14';
-import './engine/ocr-core.js?v=14';
+import * as ort from './engine/ort.wasm.min.mjs?v=15';
+import './engine/ocr-core.js?v=15';
 
 const base = new URL('./', import.meta.url).href;
 ort.env.wasm.wasmPaths = base + 'engine/';

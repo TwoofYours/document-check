@@ -102,6 +102,7 @@ pre{background:var(--sunk);border:1px solid var(--line);border-radius:12px;paddi
   <div class="bar"><i id="prog"></i></div>
   <nav>
     <a href="#dokument" data-v="dokument">Dokumente</a>
+    <a href="#test" data-v="test">Testlauf</a>
     <a href="#schnittstelle" data-v="schnittstelle">Schnittstelle</a>
   </nav>
 </header>
@@ -115,10 +116,20 @@ pre{background:var(--sunk);border:1px solid var(--line);border-radius:12px;paddi
   </div>
   <div class="capture">
     <label class="btn pri file">Dokument fotografieren<input type="file" accept="image/*" capture="environment" id="d-cam"></label>
-    <label class="btn file">Bild wählen<input type="file" accept="image/*" id="d-file"></label>
+    <label class="btn file">Bild oder PDF wählen<input type="file" accept="image/*,application/pdf,.pdf" id="d-file"></label>
   </div>
   <div class="stage" id="d-stage"><div class="empty">Dokument flach, gerade und gut beleuchtet aufnehmen, möglichst formatfüllend.</div></div>
   <div id="d-out"></div>
+</section>
+<section id="v-test" hidden>
+  <h2>Testlauf mit vielen Belegen</h2>
+  <p class="lead">Legen Sie Belege in Unterordner, die nach der Dokumentart heißen, z. B. <code>Rechnung</code>, <code>Lieferschein</code>, <code>CMR</code>, <code>Palettenschein</code>. Die App liest alle, vergleicht ihre Einschätzung mit dem Ordnernamen und zeigt die Trefferquote. Alles bleibt auf diesem Gerät.</p>
+  <div class="capture">
+    <label class="btn pri file">Ordner wählen<input type="file" id="t-dir" webkitdirectory directory multiple></label>
+    <label class="btn file">Dateien wählen<input type="file" id="t-files" accept="image/*,application/pdf,.pdf" multiple></label>
+  </div>
+  <p class="hint" style="margin-top:-6px">Ordner wählen geht am Laptop (Chrome, Edge, Safari): einen mit OneDrive synchronisierten SharePoint-Ordner auswählen. Am iPhone „Dateien wählen“; dann zählt ein Dokumenttyp im Dateinamen, z. B. <code>Rechnung_Kravag.pdf</code>.</p>
+  <div id="t-out"></div>
 </section>
 <section id="v-schnittstelle" hidden>
   <h2>Als Modul aus anderer Software aufrufen</h2>
@@ -165,7 +176,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '14'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '15'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -188,9 +199,20 @@ function startWorker(){
 }
 function call(msg, transfer, step){ return new Promise((res, rej) => { const id = ++seq; pending.set(id, {res, rej, step}); worker.postMessage({id, ...msg}, transfer || []); }); }
 
+let pdfjs = null;
+async function pdfToCanvas(blob){ // erste Seite einer PDF als Bild (lokal mit pdf.js)
+  if (!pdfjs) { pdfjs = await import('./engine/pdf.min.mjs?v=' + APP_VERSION); pdfjs.GlobalWorkerOptions.workerSrc = new URL('engine/pdf.worker.min.mjs?v=' + APP_VERSION, location.href).href; }
+  const doc = await pdfjs.getDocument({data: new Uint8Array(await blob.arrayBuffer()), isEvalSupported:false}).promise, page = await doc.getPage(1);
+  const v0 = page.getViewport({scale:1}), vp = page.getViewport({scale: Math.min(3, 2200 / Math.max(v0.width, v0.height))});
+  const c = document.createElement('canvas'); c.width = Math.round(vp.width); c.height = Math.round(vp.height);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  await page.render({canvasContext:g, viewport:vp}).promise; doc.destroy(); return c;
+}
+const isPdf = f => f && (f.type === 'application/pdf' || /\.pdf$/i.test(f.name || ''));
 async function toImage(src){
   if (src instanceof HTMLCanvasElement || src instanceof HTMLVideoElement) return src;
   if (typeof src === 'string') { const r = await fetch(src); src = await r.blob(); }
+  if (isPdf(src)) return pdfToCanvas(src);
   const url = URL.createObjectURL(src);
   try { const img = new Image(); img.src = url; await img.decode(); return img; }
   finally { setTimeout(() => URL.revokeObjectURL(url), 1000); }
@@ -246,12 +268,12 @@ const TYPES = [
   {name:'Versicherungsdokument', fallback:true, re:[/versicherungs(schein|nummer|nehmer|police|bescheinigung)|police/i, /versicherung/i, /\bbeitrag/i, /schadennummer|schadensnummer/i]}
 ];
 function classify(lines){
-  const scores = TYPES.map(t => { let s = 0; lines.forEach((l, i) => t.re.forEach((r, k) => { if (r.test(l)) s += (k === 0 ? 2 : 1) * (i < 4 ? 2 : 1); })); return {name:t.name, s, fallback:t.fallback}; });
+  const scores = TYPES.map(t => { let s = 0; const w = new Set(); lines.forEach((l, i) => t.re.forEach((r, k) => { const m = l.match(r); if (m) { s += (k === 0 ? 2 : 1) * (i < 4 ? 2 : 1); w.add(m[0].trim()); } })); return {name:t.name, s, fallback:t.fallback, w:[...w]}; });
   // Auffang-Arten (Versicherungsdokument) zählen nur, wenn keine echte Belegart passt
   if (scores.some(x => !x.fallback && x.s)) scores.forEach(x => { if (x.fallback) x.s = 0; });
   const g = scores.find(x => x.name === 'Gutschrift'), r = scores.find(x => x.name === 'Rechnung'); if (g.s && r.s) r.s = Math.max(0, r.s - g.s);
   scores.sort((a,b) => b.s - a.s); const sum = scores.reduce((a,b) => a + b.s, 0);
-  return scores[0].s ? {art:scores[0].name, sicherheit:+(scores[0].s/sum).toFixed(2)} : {art:'Unbekannt', sicherheit:0};
+  return scores[0].s ? {art:scores[0].name, sicherheit:+(scores[0].s/sum).toFixed(2), gruende:scores[0].w.slice(0, 6), zweite:scores[1] && scores[1].s ? scores[1].name : null} : {art:'Unbekannt', sicherheit:0, gruende:[]};
 }
 const LABEL = /(rechnungs?[\s-]?(?:nr|nummer|no)|invoice\s*(?:no|number|#)|lieferschein[\s-]?(?:nr|nummer)|ls[\s-]?nr|beleg[\s-]?(?:nr|nummer)|cmr[\s-]?(?:nr|nummer)|auftrags?[\s-]?(?:nr|nummer)|bestell[\s-]?(?:nr|nummer)|kunden[\s-]?(?:nr|nummer)|sendungs?[\s-]?(?:nr|nummer)|referenz|ref\.|nummer|nr\.|no\.)\s*[:.#]?\s*([A-Z0-9][A-Z0-9\-\/\.]{2,})/i;
 function fields(lines){
@@ -423,13 +445,14 @@ function enhance(c){
       for (let ch = 0; ch < 3; ch++) { let v = p[i+ch] * f; v = v > 235 ? 255 : v * 1.05 - 8; p[i+ch] = v < 0 ? 0 : v > 255 ? 255 : v; } } }
   g.putImageData(im, 0, 0); return c;
 }
-async function dokument(src, soll, onStep, quad){
+async function dokument(src, soll, onStep, quad, opts){
   const {tx: raw, ms, canvas, scan} = await lesen(src, onStep, quad);
   const tx = raw.slice().sort((a,b) => (Math.abs(a.bbox[1]-b.bbox[1]) < 8 ? a.bbox[0]-b.bbox[0] : a.bbox[1]-b.bbox[1]));
   const lines = tx.map(t => t.string);
   const c = classify(lines), m = match((soll||'').trim(), lines);
   const r = {modul:'document-check', dokumentart:c.art, sicherheit:c.sicherheit, zuschnitt:scan.quad ? (scan.auto ? 'automatisch' : 'manuell') : 'kein', soll:(soll||'').trim() || null, abgleich:m, felder:fields(lines), text:lines, dauer_ms:ms, _canvas:canvas, _tx:tx, _scan:scan};
-  r.pdf = await makePdf(canvas, tx); r.pdf_name = pdfName(r);
+  r.erkannt_an = c.gruende;
+  if (!opts || opts.pdf !== false) { r.pdf = await makePdf(canvas, tx); r.pdf_name = pdfName(r); }
   return r;
 }
 
@@ -575,8 +598,47 @@ window.addEventListener('message', async e => {
 window.__findQuad = findQuad;
 window.DocumentCheck = {bereit: () => readyP, pruefen: (src, soll) => dokument(src, soll).then(clean), text: src => lesen(src).then(r => r.tx)};
 
+// ---------- Testlauf ----------
+const EXPECT = [['Gutschrift',/gutschrift|credit/i],['Rechnung',/rechnung|invoice/i],['Lieferschein',/lieferschein|delivery/i],['CMR-Frachtbrief',/cmr|frachtbrief/i],['Palettenschein',/palett|lademittel/i],
+  ['Packliste',/packliste|packing/i],['Auftrag / Bestellung',/auftrag|bestell|order/i],['Zolldokument',/zoll|customs/i],['Wiegeschein',/wiege|w[äa]ge/i],['Versicherungsdokument',/versicherung/i]];
+const expectOf = f => { const parts = (f.webkitRelativePath || f.name).split('/'), dirs = parts.slice(0, -1).reverse().concat([f.name]);
+  for (const d of dirs) { const hit = EXPECT.find(([, re]) => re.test(d)); if (hit) return hit[0]; } return null; };
+let testRows = [], testStop = false;
+async function runTest(files){
+  files = [...files].filter(f => /^image\//.test(f.type) || isPdf(f) || /\.(jpe?g|png|heic|webp)$/i.test(f.name)).sort((a, b) => (a.webkitRelativePath || a.name).localeCompare(b.webkitRelativePath || b.name));
+  if (!files.length) { $('#t-out').innerHTML = '<p class="hint">Keine Bilder oder PDFs gefunden.</p>'; return; }
+  testRows = []; testStop = false; const t0 = performance.now();
+  for (let i = 0; i < files.length && !testStop; i++) {
+    const f = files[i], exp = expectOf(f);
+    renderTest(`Lese ${i + 1} von ${files.length}: ${f.name}`);
+    try { const r = await dokument(f, '', null, undefined, {pdf:false});
+      testRows.push({file:f, name:f.webkitRelativePath || f.name, exp, got:r.dokumentart, conf:r.sicherheit, why:r.erkannt_an || [], nums:r.felder.alle_nummern.length, ms:r.dauer_ms}); }
+    catch (e) { testRows.push({file:f, name:f.webkitRelativePath || f.name, exp, got:'Fehler', err:e.message, why:[], nums:0, ms:0}); }
+  }
+  renderTest(null, Math.round((performance.now() - t0) / 1000));
+}
+function renderTest(status, secs){
+  const rated = testRows.filter(r => r.exp), ok = rated.filter(r => r.exp === r.got);
+  const byType = {}; rated.forEach(r => { const b = byType[r.exp] = byType[r.exp] || {n:0, ok:0}; b.n++; if (r.exp === r.got) b.ok++; });
+  const pct = (a, b) => b ? Math.round(a / b * 100) + ' %' : '–';
+  $('#t-out').innerHTML = `
+    ${status ? `<div class="panel"><b>${esc(status)}</b><div class="actions" style="margin:0"><button type="button" id="t-stop">Anhalten</button></div></div>` : ''}
+    ${rated.length ? `<div class="verdict ${ok.length === rated.length ? 'v-ok' : ok.length / rated.length >= .8 ? 'v-warn' : 'v-bad'}"><b>${pct(ok.length, rated.length)} richtig erkannt</b><span>${ok.length} von ${rated.length} Belegen mit bekannter Art${secs ? ` · ${secs} s` : ''}</span></div>` : ''}
+    ${Object.keys(byType).length ? `<h3>Je Dokumentart</h3><dl class="kv">${Object.entries(byType).map(([k, b]) => `<dt>${esc(k)}</dt><dd>${pct(b.ok, b.n)} <small class="hint">(${b.ok} von ${b.n})</small></dd>`).join('')}</dl>` : ''}
+    <h3>Alle Belege (${testRows.length})</h3>
+    <p class="hint" style="margin-top:0">Antippen öffnet den Beleg in der normalen Ansicht.</p>
+    <ul class="list nums trows">${testRows.map((r, i) => { const good = !r.exp || r.exp === r.got;
+      return `<li><button type="button" data-t="${i}" style="${good ? '' : 'border-color:var(--bad)'}"><small>${esc(r.name)}</small><b>${good ? '' : '✗ '}${esc(r.got)}${r.exp && !good ? ` <small>(erwartet: ${esc(r.exp)})</small>` : ''}</b><small>${r.err ? esc(r.err) : (r.why.length ? 'erkannt an: ' + esc(r.why.join(', ')) : 'keine Schlüsselwörter') + ' · ' + r.nums + ' Nummern'}</small></button></li>`; }).join('')}</ul>
+    ${!status && testRows.length ? `<div class="actions"><button type="button" id="t-csv">Ergebnis als Tabelle kopieren</button></div>` : ''}`;
+  const st = $('#t-stop'); if (st) st.onclick = () => { testStop = true; st.disabled = true; st.textContent = 'Wird angehalten …'; };
+  const cv = $('#t-csv'); if (cv) cv.onclick = () => copy(['Datei\tErwartet\tErkannt\tRichtig\tSicherheit\tErkannt an\tNummern'].concat(testRows.map(r => [r.name, r.exp || '', r.got, r.exp ? (r.exp === r.got ? 'ja' : 'nein') : '', r.conf ?? '', r.why.join(', '), r.nums].join('\t'))).join('\n'));
+  const tl = $('#t-out .trows'); if (tl) tl.onclick = e => { const b = e.target.closest('[data-t]'); if (!b || status) return; location.hash = 'dokument'; analyseDoc(testRows[+b.dataset.t].file); };
+}
+const onPick2 = (inp) => inp.addEventListener('change', () => { const fs = [...inp.files]; inp.value = ''; if (fs.length) runTest(fs); });
+onPick2($('#t-dir')); onPick2($('#t-files'));
+
 // ---------- Ansichten ----------
-function route(){ let v = (location.hash || '').slice(1); if (!['dokument','schnittstelle'].includes(v)) v = 'dokument';
+function route(){ let v = (location.hash || '').slice(1); if (!['dokument','test','schnittstelle'].includes(v)) v = 'dokument';
   document.querySelectorAll('main>section').forEach(s => s.hidden = s.id !== 'v-' + v);
   document.querySelectorAll('nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current','page') : a.removeAttribute('aria-current')); }
 addEventListener('hashchange', route); route();

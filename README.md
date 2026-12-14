@@ -13,6 +13,9 @@ Adresse: https://twoofyours.github.io/document-check/
 
 **Texterkennung:** [PaddleOCR PP-OCRv5](https://huggingface.co/PaddlePaddle) (Textzeilen finden: `PP-OCRv5_mobile_det`, Lesen: `latin_PP-OCRv5_mobile_rec`, Apache 2.0) über [onnxruntime-web](https://onnxruntime.ai/) (MIT) als WebAssembly. Schräge Zeilen werden einzeln gerade gerichtet. Download beim ersten Start ca. 24 MB, danach offline.
 
+## Testlauf
+Reiter „Testlauf“: Ordner wählen (z. B. ein per OneDrive synchronisierter SharePoint-Ordner) mit Unterordnern je Dokumentart (`Rechnung`, `Lieferschein`, `CMR`, `Palettenschein` …). Die App liest alle Bilder und PDFs, vergleicht mit dem Ordnernamen und zeigt Trefferquote je Art, Fehlzuordnungen und die Schlüsselwörter, an denen sie entschieden hat. Ergebnis als Tabelle kopierbar. PDFs werden lokal mit pdf.js (Apache 2.0) gelesen.
+
 ## Nutzung auf dem iPhone / Android
 Seite öffnen, warten bis „Texterkennung bereit“ erscheint, dann Teilen → „Zum Home-Bildschirm“ (Android: Menü → „App installieren“).
 
