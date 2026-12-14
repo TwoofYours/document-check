@@ -73,7 +73,7 @@ pre{background:var(--plane);padding:12px;font-size:13px;line-height:1.45;margin:
 .actions{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
 .toast{position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:#111;color:#fff;padding:10px 16px;font-size:15px;z-index:9;max-width:90vw}
 .toast[hidden]{display:none}
-.nums{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr))}.nums li{display:block;border:0;padding:0}.nums button{width:100%;display:grid;justify-items:start;gap:0;text-align:start;font-weight:500;padding:8px 12px}.nums small{color:var(--mute);font-size:13px}
+.nums{grid-template-columns:repeat(auto-fill,minmax(min(100%,220px),1fr))}.nums li{display:block;border:0;padding:0}.nums button{width:100%;display:grid;justify-items:start;justify-content:start;gap:0;text-align:start;font-weight:500;padding:8px 12px}.nums small{color:var(--mute);font-size:13px}
 .copyarea{width:100%;min-height:140px;font-size:13px;margin-top:8px}
 @media(prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
@@ -150,7 +150,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '6'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '7'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -301,13 +301,16 @@ async function lesen(src, onStep, quad){
 }
 
 // ---------- Scanner: Ecken finden, entzerren, aufhellen ----------
-// Papier ist meist heller als der Untergrund: Otsu-Schwelle, größte helle Fläche, deren äußerste Punkte = Ecken
+// Blatt finden: Papier ist hell und farblos (Holz, Tisch, Teppich sind farbiger oder dunkler).
+// 1) größte helle, farblose Fläche  2) ihre Randpunkte den vier Seiten zuordnen  3) je Seite eine Gerade robust einpassen (RANSAC)
+// 4) Ecken = Schnittpunkte der Geraden. So stört eine angeschnittene oder verschattete Ecke nicht.
 function findQuad(src){
   const s = Math.min(1, 480 / Math.max(src.width, src.height)), w = Math.round(src.width*s), h = Math.round(src.height*s);
   const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', {willReadFrequently:true}); g.drawImage(src, 0, 0, w, h);
   const px = g.getImageData(0, 0, w, h).data, n = w*h; let y = new Float32Array(n);
-  for (let i = 0; i < n; i++) y[i] = 0.299*px[i*4] + 0.587*px[i*4+1] + 0.114*px[i*4+2];
-  for (let pass = 0; pass < 2; pass++) { const o = new Float32Array(n); for (let j = 1; j < h-1; j++) for (let i = 1; i < w-1; i++) { let a = 0; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) a += y[(j+dj)*w + i+di]; o[j*w+i] = a/9; } y = o; }
+  for (let i = 0; i < n; i++) { const r = px[i*4], gg = px[i*4+1], b = px[i*4+2], mx = Math.max(r, gg, b), mn = Math.min(r, gg, b);
+    y[i] = Math.max(0, Math.min(255, 0.299*r + 0.587*gg + 0.114*b - 1.2*(mx - mn))); }
+  for (let pass = 0; pass < 2; pass++) { const o = new Float32Array(n); for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let a = 0, k = 0; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) { const jj = j+dj, ii = i+di; if (jj >= 0 && jj < h && ii >= 0 && ii < w) { a += y[jj*w + ii]; k++; } } o[j*w+i] = a/k; } y = o; }
   const hist = new Array(256).fill(0); for (let i = 0; i < n; i++) hist[Math.min(255, y[i]|0)]++;
   let sum = 0; for (let i = 0; i < 256; i++) sum += i*hist[i];
   let sB = 0, wB = 0, best = 0, t = 128; for (let i = 0; i < 256; i++) { wB += hist[i]; if (!wB) continue; const wF = n - wB; if (!wF) break; sB += i*hist[i]; const mB = sB/wB, mF = (sum-sB)/wF, v = wB*wF*(mB-mF)**2; if (v > best) { best = v; t = i; } }
@@ -317,14 +320,41 @@ function findQuad(src){
       if (x > 0 && !lab[p-1] && y[p-1] > t) { lab[p-1] = id; st[sp++] = p-1; } if (x < w-1 && !lab[p+1] && y[p+1] > t) { lab[p+1] = id; st[sp++] = p+1; }
       if (p >= w && !lab[p-w] && y[p-w] > t) { lab[p-w] = id; st[sp++] = p-w; } if (p < n-w && !lab[p+w] && y[p+w] > t) { lab[p+w] = id; st[sp++] = p+w; } }
     if (cnt > bestN) { bestN = cnt; bestId = id; } }
-  if (bestN < n * 0.15) return null;
-  let tl, tr, br, bl, a = 1e9, b = -1e9, c2 = -1e9, d = 1e9;
-  for (let i = 0; i < n; i++) if (lab[i] === bestId) { const x = i % w, yy = (i - x) / w;
-    if (x+yy < a) { a = x+yy; tl = [x,yy]; } if (x+yy > b) { b = x+yy; br = [x,yy]; } if (x-yy > c2) { c2 = x-yy; tr = [x,yy]; } if (x-yy < d) { d = x-yy; bl = [x,yy]; } }
-  const q = [tl, tr, br, bl].map(([x, yy]) => [(x + 0.5) / s, (yy + 0.5) / s]);
-  const area = Math.abs(q.reduce((acc, p, i) => { const r = q[(i+1)%4]; return acc + p[0]*r[1] - r[0]*p[1]; }, 0)) / 2;
-  if (area > src.width * src.height * 0.95) return null; // Blatt füllt schon das ganze Bild
-  return q;
+  if (bestN < n * 0.12) return null;
+  const inC = i => lab[i] === bestId;
+  // Löcher (Schrift, Logos) schließen: Zeilenweise von links/rechts den Rand suchen
+  const edge = [];
+  for (let j = 0; j < h; j++) { let l = -1, r = -1; for (let i = 0; i < w; i++) if (inC(j*w+i)) { l = i; break; } for (let i = w-1; i >= 0; i--) if (inC(j*w+i)) { r = i; break; } if (l >= 0) { edge.push([l, j]); edge.push([r, j]); } }
+  for (let i = 0; i < w; i++) { let tp = -1, bt = -1; for (let j = 0; j < h; j++) if (inC(j*w+i)) { tp = j; break; } for (let j = h-1; j >= 0; j--) if (inC(j*w+i)) { bt = j; break; } if (tp >= 0) { edge.push([i, tp]); edge.push([i, bt]); } }
+  // erste Schätzung über die äußersten Punkte
+  let tl, tr, br, bl, A = 1e9, B = -1e9, C = -1e9, D = 1e9;
+  for (const [x, yy] of edge) { if (x+yy < A) { A = x+yy; tl = [x,yy]; } if (x+yy > B) { B = x+yy; br = [x,yy]; } if (x-yy > C) { C = x-yy; tr = [x,yy]; } if (x-yy < D) { D = x-yy; bl = [x,yy]; } }
+  let q = [tl, tr, br, bl];
+  const distSeg = (p, a, b) => { const vx = b[0]-a[0], vy = b[1]-a[1], L = Math.hypot(vx, vy) || 1; return Math.abs((p[0]-a[0])*vy - (p[1]-a[1])*vx) / L; };
+  const lines = [];
+  for (let k = 0; k < 4; k++) {
+    const a = q[k], b = q[(k+1)%4], tol = Math.max(w, h) * 0.12;
+    const pts = edge.filter(p => { const d = distSeg(p, a, b); if (d > tol) return false; let m = 0; for (let kk = 0; kk < 4; kk++) if (kk !== k && distSeg(p, q[kk], q[(kk+1)%4]) < d) m++; return m === 0; });
+    if (pts.length < 10) return orderFallback(q, s, src);
+    let bestL = null, bestIn = 0, seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    for (let it = 0; it < 300; it++) { const p1 = pts[(rnd()*pts.length)|0], p2 = pts[(rnd()*pts.length)|0]; if (p1 === p2 || Math.hypot(p1[0]-p2[0], p1[1]-p2[1]) < 10) continue;
+      let cnt = 0; for (const p of pts) if (distSeg(p, p1, p2) < 2) cnt++; if (cnt > bestIn) { bestIn = cnt; bestL = [p1, p2]; } }
+    if (!bestL) return orderFallback(q, s, src);
+    const inl = pts.filter(p => distSeg(p, bestL[0], bestL[1]) < 2.5);
+    let mx = 0, my = 0; inl.forEach(p => { mx += p[0]; my += p[1]; }); mx /= inl.length; my /= inl.length;
+    let sxx = 0, syy = 0, sxy = 0; inl.forEach(p => { const dx = p[0]-mx, dy = p[1]-my; sxx += dx*dx; syy += dy*dy; sxy += dx*dy; });
+    const ang = 0.5 * Math.atan2(2*sxy, sxx - syy); lines.push({x: mx, y: my, dx: Math.cos(ang), dy: Math.sin(ang)});
+  }
+  const cross = (L1, L2) => { const det = L1.dx*L2.dy - L1.dy*L2.dx; if (Math.abs(det) < 1e-6) return null; const tt = ((L2.x-L1.x)*L2.dy - (L2.y-L1.y)*L2.dx) / det; return [L1.x + tt*L1.dx, L1.y + tt*L1.dy]; };
+  const corners = [cross(lines[3], lines[0]), cross(lines[0], lines[1]), cross(lines[1], lines[2]), cross(lines[2], lines[3])];
+  const ok = corners.every(p => p && p[0] > -w*0.1 && p[0] < w*1.1 && p[1] > -h*0.1 && p[1] < h*1.1);
+  return orderFallback(ok ? corners.map(p => [Math.max(0, Math.min(w, p[0])), Math.max(0, Math.min(h, p[1]))]) : q, s, src);
+}
+function orderFallback(q, s, src){
+  const out = q.map(([x, y]) => [(x + 0.5) / s, (y + 0.5) / s]);
+  const area = Math.abs(out.reduce((acc, p, i) => { const r = out[(i+1)%4]; return acc + p[0]*r[1] - r[0]*p[1]; }, 0)) / 2;
+  if (area > src.width * src.height * 0.95 || area < src.width * src.height * 0.1) return null;
+  return out;
 }
 function homography(from, to){ // 8 Unbekannte, Gauß-Elimination
   const A = [], B = [];
@@ -412,7 +442,7 @@ async function makePdf(canvas, tx){
 $('#soll').value = params.get('soll') || store.get('documentcheck.soll') || '';
 $('#soll').addEventListener('input', () => store.set('documentcheck.soll', $('#soll').value));
 let lastDoc = null, lastSrc = null;
-const VERD = {gefunden:['v-ok','Nummer gefunden'], pruefen:['v-warn','Bitte prüfen'], nicht_gefunden:['v-bad','Nummer nicht gefunden'], keine_vorgabe:['v-none','Keine Soll-Nummer angegeben']};
+const VERD = {gefunden:['v-ok','Nummer gefunden'], pruefen:['v-warn','Bitte prüfen'], nicht_gefunden:['v-bad','Nummer nicht gefunden'], keine_vorgabe:['v-none','Welche Nummer soll geprüft werden?']};
 async function analyseDoc(src, quad){
   lastSrc = src; const st = $('#d-stage'); if (!st.querySelector('canvas.view')) st.innerHTML = '<div class="empty">Bild wird vorbereitet …</div>';
   busy(st, ready ? 'Suche Textzeilen …' : 'Warte auf Texterkennung …'); $('#d-out').innerHTML = '';
@@ -427,7 +457,7 @@ function showDoc(r){
   $('#d-out').innerHTML = `
     <div class="doctype">${esc(r.dokumentart)}</div>
     <p class="hint" style="margin:0">${r.sicherheit ? 'Erkannt an Schlüsselwörtern im Text, Sicherheit ' + Math.round(r.sicherheit*100) + ' %' : 'Keine typischen Schlüsselwörter gefunden'} · ${r.text.length} Textzeilen · ${r.dauer_ms} ms lokal</p>
-    <div class="verdict ${cls}"><b>${head}</b>${r.soll ? `<span>Soll: ${esc(r.soll)}</span>` : ''}${r.abgleich.fundstelle ? `<span>Fundstelle: „${esc(r.abgleich.fundstelle)}“</span>` : ''}${r.abgleich.grund ? `<span>${esc(r.abgleich.grund)}</span>` : ''}${r.abgleich.aehnlichste ? `<span>Ähnlichste Nummer im Dokument: ${esc(r.abgleich.aehnlichste.wert)} (${esc(r.abgleich.aehnlichste.bezeichnung)}, ${r.abgleich.aehnlichste.abweichung} Zeichen anders)</span>` : ''}</div>
+    <div class="verdict ${cls}"><b>${head}</b>${r.soll ? `<span>Soll: ${esc(r.soll)}</span>` : ''}${r.abgleich.fundstelle ? `<span>Fundstelle: „${esc(r.abgleich.fundstelle)}“</span>` : ''}${r.abgleich.grund ? `<span>${esc(r.abgleich.grund)}</span>` : ''}${r.abgleich.status === 'keine_vorgabe' ? `<span>Tippen Sie unten eine der gefundenen Nummern an oder geben Sie oben eine Soll-Nummer ein.</span>` : ''}${r.abgleich.aehnlichste ? `<span>Ähnlichste Nummer im Dokument: ${esc(r.abgleich.aehnlichste.wert)} (${esc(r.abgleich.aehnlichste.bezeichnung)}, ${r.abgleich.aehnlichste.abweichung} Zeichen anders)</span>` : ''}</div>
     <h3>Alle Nummern im Dokument (${f.alle_nummern.length})</h3>
     <p class="hint" style="margin-top:0">Antippen übernimmt eine Nummer als Soll-Nummer.</p>
     <ul class="list nums">${f.alle_nummern.map((n, i) => `<li><button type="button" data-n="${i}"><small>${esc(n.bezeichnung)}</small><b>${esc(n.wert)}</b></button></li>`).join('') || '<li><small>Keine Nummern erkannt</small></li>'}</ul>
@@ -496,6 +526,7 @@ window.addEventListener('message', async e => {
   catch (err) { out = {modul:'document-check', fehler:String(err.message || err)}; }
   (e.source || window.parent).postMessage({typ:'documentcheck.ergebnis', anfrage:d.id ?? null, ergebnis:out}, '*');
 });
+window.__findQuad = findQuad;
 window.DocumentCheck = {bereit: () => readyP, pruefen: (src, soll) => dokument(src, soll).then(clean), text: src => lesen(src).then(r => r.tx)};
 
 // ---------- Ansichten ----------
