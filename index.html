@@ -150,7 +150,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '12'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '13'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -427,7 +427,8 @@ function pdfName(r){
     'Auftrag / Bestellung':/auftrag|bestell/i, 'Wiegeschein':/wiege|w[äa]ge/i, 'Versicherungsdokument':/versicherung|police/i}[r.dokumentart];
   const typed = key && r.felder.alle_nummern.find(x => key.test(x.bezeichnung));
   const nr = r.soll || (typed || {}).wert; // keine passende Nummer: lieber ohne Nummer als mit einer falschen
-  return [tr(r.dokumentart === 'Unbekannt' ? 'Dokument' : r.dokumentart), tr(nr), `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`].filter(Boolean).join('_') + '.pdf';
+  const trNr = x => String(x||'').replace(/\s+/g,'').replace(/[\/\\]+/g,'-').replace(/[^A-Za-z0-9-]+/g,'').replace(/^-+|-+$/g,''); // Nummer ohne Leerzeichen
+  return [tr(r.dokumentart === 'Unbekannt' ? 'Dokument' : r.dokumentart), trNr(nr), `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`].filter(Boolean).join('_') + '.pdf';
 }
 async function makePdf(canvas, tx){
   const jpg = new Uint8Array(await (await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.72))).arrayBuffer());
