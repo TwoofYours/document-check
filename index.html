@@ -150,10 +150,11 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
+const APP_VERSION = '4'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
-    try { worker = new Worker('worker.js', {type:'module'}); } catch (e) { rej(e); return; }
+    try { worker = new Worker('worker.js?v=' + APP_VERSION, {type:'module'}); } catch (e) { rej(e); return; }
     const sizes = {};
     worker.onmessage = e => {
       const d = e.data;
