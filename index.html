@@ -150,7 +150,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '8'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '9'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -414,7 +414,11 @@ async function dokument(src, soll, onStep, quad){
 function pdfName(r){
   const tr = s => String(s||'').replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/Ä/g,'Ae').replace(/Ö/g,'Oe').replace(/Ü/g,'Ue').replace(/ß/g,'ss').replace(/[^A-Za-z0-9-]+/g,'_').replace(/^_+|_+$/g,'');
   const d = new Date(), p = n => String(n).padStart(2,'0');
-  const nr = r.abgleich && r.abgleich.status === 'gefunden' ? r.soll : (r.felder.nummern[0] || r.felder.alle_nummern[0] || {}).wert;
+  // 1. eingegebene oder angetippte Soll-Nummer, 2. die zur Dokumentart passende Nummer (Rechnungs-Nr. bei Rechnung …), 3. erste beschriftete Nummer
+  const key = {'Rechnung':/rechnung|invoice/i, 'Gutschrift':/gutschrift|rechnung/i, 'Lieferschein':/lieferschein|\bLS\b/i, 'CMR-Frachtbrief':/cmr|fracht/i, 'Palettenschein':/palett|lademittel/i,
+    'Auftrag / Bestellung':/auftrag|bestell/i, 'Wiegeschein':/wiege|w[äa]ge/i, 'Versicherungsdokument':/versicherung|police/i}[r.dokumentart];
+  const all = r.felder.nummern.concat(r.felder.alle_nummern), typed = key && all.find(x => key.test(x.bezeichnung));
+  const nr = r.soll || (typed || r.felder.nummern[0] || r.felder.alle_nummern[0] || {}).wert;
   return [tr(r.dokumentart === 'Unbekannt' ? 'Dokument' : r.dokumentart), tr(nr), `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`].filter(Boolean).join('_') + '.pdf';
 }
 async function makePdf(canvas, tx){
@@ -496,7 +500,7 @@ function showDoc(r){
   $('#d-share').onclick = async () => { const f = new File([r.pdf], r.pdf_name, {type:'application/pdf'});
     try { if (navigator.canShare && navigator.canShare({files:[f]})) await navigator.share({files:[f], title:r.pdf_name}); else toast('Teilen wird hier nicht unterstützt, bitte „PDF speichern“'); } catch (e) { if (e.name !== 'AbortError') toast('Teilen nicht möglich'); } };
 }
-function recheck(){ if (!lastDoc) return; lastDoc.soll = $('#soll').value.trim() || null; lastDoc.abgleich = match(lastDoc.soll, lastDoc.text); showDoc(lastDoc); }
+function recheck(){ if (!lastDoc) return; lastDoc.soll = $('#soll').value.trim() || null; lastDoc.abgleich = match(lastDoc.soll, lastDoc.text); lastDoc.pdf_name = pdfName(lastDoc); showDoc(lastDoc); }
 let reT; $('#soll').addEventListener('input', () => { clearTimeout(reT); reT = setTimeout(recheck, 500); });
 const clean = r => Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith('_')));
 const jsonOnly = r => Object.fromEntries(Object.entries(clean(r)).filter(([k]) => k !== 'pdf'));
