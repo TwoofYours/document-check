@@ -129,7 +129,7 @@ doc.pdf_name  // z. B. "Lieferschein_LS-2026-48213_2026-12-14.pdf"</pre>
   "sicherheit": 0.8,
   "soll": "LS-2026-48213",
   "abgleich": { "status": "gefunden", "fundstelle": "Lieferschein-Nr.: LS-2026-48213" },
-  "felder": { "nummern": [{ "bezeichnung": "Lieferschein-Nr.", "wert": "LS-2026-48213" }],
+  "felder": { "alle_nummern": [{ "bezeichnung": "Lieferschein-Nr.", "wert": "LS-2026-48213" }],
               "daten": ["14.12.2026"], "betraege": [], "kennzeichen": [] },
   "text": ["LIEFERSCHEIN", "Lieferschein-Nr.: LS-2026-48213", "…"],
   "pdf_name": "Lieferschein_LS-2026-48213_2026-12-14.pdf"
@@ -150,7 +150,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '9'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '11'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -240,36 +240,41 @@ function classify(lines){
 }
 const LABEL = /(rechnungs?[\s-]?(?:nr|nummer|no)|invoice\s*(?:no|number|#)|lieferschein[\s-]?(?:nr|nummer)|ls[\s-]?nr|beleg[\s-]?(?:nr|nummer)|cmr[\s-]?(?:nr|nummer)|auftrags?[\s-]?(?:nr|nummer)|bestell[\s-]?(?:nr|nummer)|kunden[\s-]?(?:nr|nummer)|sendungs?[\s-]?(?:nr|nummer)|referenz|ref\.|nummer|nr\.|no\.)\s*[:.#]?\s*([A-Z0-9][A-Z0-9\-\/\.]{2,})/i;
 function fields(lines){
-  const nummern = [], daten = new Set(), betraege = new Set(), kz = new Set();
-  lines.forEach((l, i) => {
-    let m = l.match(LABEL);
-    if (m && /\d/.test(m[2])) nummern.push({bezeichnung: m[1].replace(/\s+/g,' ').trim(), wert: m[2].replace(/[.\-\/]+$/,'')});
-    else if (/(nr|nummer|no)\.?\s*:?\s*$/i.test(l) && lines[i+1] && /^[A-Z0-9][A-Z0-9\-\/]{2,}$/i.test(lines[i+1].trim()) && /\d/.test(lines[i+1])) nummern.push({bezeichnung: l.replace(/[:\s]+$/,''), wert: lines[i+1].trim()});
+  const daten = new Set(), betraege = new Set(), kz = new Set();
+  lines.forEach(l => {
     for (const d of l.matchAll(/\b(\d{1,2})[.\/](\d{1,2})[.\/](\d{2,4})\b/g)) daten.add(d[0]);
     for (const b of l.matchAll(/(\d{1,3}(?:[.\s]\d{3})*,\d{2})\s*(€|EUR)?/g)) betraege.add(b[1] + (b[2] ? ' €' : ''));
     const p = plateFrom([l]); if (p) kz.add(p);
   });
-  return {nummern, alle_nummern:alleNummern(lines), daten:[...daten], betraege:[...betraege], kennzeichen:[...kz]};
+  return {alle_nummern:alleNummern(lines), daten:[...daten], betraege:[...betraege], kennzeichen:[...kz]};
 }
 // Jede nummernartige Angabe (mind. 4 Ziffern), mit der Beschriftung davor
+const IBAN_RE = /\b([A-Z]{2}\s?\d{2}(?:\s?[A-Z0-9]{4}){2,7}(?:\s?[A-Z0-9]{1,3})?)\b/;
 function alleNummern(lines){
-  const out = [], seen = new Set();
-  const add = (label, wert) => { const k = norm(wert); if (!k || seen.has(k)) return; seen.add(k); out.push({bezeichnung: label, wert}); };
-  for (const l of lines) {
-    if (plateFrom([l])) continue;
-    const iban = l.match(/\bIBAN[:\s]*([A-Z]{2}\s?\d{2}(?:\s?[A-Z0-9]{2,4}){3,8})/i);
-    if (iban) { add('IBAN', iban[1].replace(/\s+/g,' ').trim()); continue; }
-    for (const m of l.matchAll(/[A-Z0-9][A-Z0-9\/.\-]*\d[A-Z0-9\/.\-]*/gi)) {
-      const t = m[0].replace(/[.\-\/]+$/,''), digits = (t.match(/\d/g) || []).length;
-      if (digits < 4 || /^\d{1,2}[.\/]\d{1,2}[.\/]\d{2,4}$/.test(t) || /^\d{1,3}(\.\d{3})+$/.test(t)) continue;
+  const out = [];
+  const add = (label, wert) => { const k = norm(wert); if (!k) return;
+    if (out.some(o => norm(o.wert).includes(k))) return;                       // Teil einer schon gefundenen Nummer
+    for (let i = out.length - 1; i >= 0; i--) if (k.includes(norm(out[i].wert))) out.splice(i, 1); // längere Nummer ersetzt Teilstück
+    out.push({bezeichnung: label, wert}); };
+  lines.forEach((l0, li) => {
+    if (plateFrom([l0])) return;
+    let l = l0;
+    const iban = l.match(IBAN_RE);
+    if (iban && /\d{4}/.test(iban[1]) && /^[A-Z]{2}\d{2}/.test(iban[1].replace(/\s/g,''))) { add('IBAN', iban[1].replace(/\s+/g,' ').trim()); l = l.replace(iban[1], ' '); }
+    l = l.replace(/\b(BIC|SWIFT)\b[:\s]*[A-Z0-9]{8,11}/gi, ' ');
+    for (const m of l.matchAll(/[A-Z0-9][A-Z0-9\/.\-]*\d[A-Z0-9\/.\-]*(?:\s\d{2,}[\/.\-]?\d*)*/gi)) {
+      const t = m[0].replace(/[.\-\/\s]+$/,''), digits = (t.match(/\d/g) || []).length;
+      if (digits < 4 || /^\d{1,2}[.\/]\d{1,2}[.\/]\d{2,4}$/.test(t) || /^\d{1,3}(\.\d{3})+$/.test(t) || /^\d{5}$/.test(t) && /[A-ZÄÖÜ][a-zäöüß]{2,}/.test(l.slice(m.index + t.length))) continue; // Datum, Tausender, PLZ vor Ortsname
       const before = l.slice(0, m.index), colon = before.lastIndexOf(':');
-      let label = (colon >= 0 ? before.slice(0, colon) : before).replace(/[:\s]+$/,'').trim();
-      // Kurzes Präfix direkt vor der Zahl (z. B. "KV 2026/…") gehört zur Nummer
+      const words = s => s.split(/\s+/).filter(w => w && !/\d/.test(w));
+      let label = words((colon >= 0 ? before.slice(0, colon) : before).replace(/[:\s]+$/,'')).slice(-3).join(' ');
+      if (!label && li > 0 && /[:]\s*$|nummer|nr\.?$/i.test(lines[li-1])) label = words(lines[li-1].replace(/[:\s]+$/,'')).slice(-3).join(' ');
+      if (label && /^[a-zäöü]/.test(label) && li > 0 && /[A-Za-zÄÖÜäöüß]-\s*$/.test(lines[li-1])) label = lines[li-1].trim().split(/\s+/).pop().replace(/-$/,'') + label;
       const pre = (colon >= 0 ? before.slice(colon + 1) : '').trim();
       const wert = /^[A-Z]{1,4}$/i.test(pre) ? pre + ' ' + t : t;
-      add(label.split(/\s+/).slice(-3).join(' ') || 'Nummer', wert);
+      add(label || 'Nummer', wert);
     }
-  }
+  });
   return out;
 }
 const norm = s => String(s).toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -414,15 +419,15 @@ async function dokument(src, soll, onStep, quad){
 function pdfName(r){
   const tr = s => String(s||'').replace(/ä/g,'ae').replace(/ö/g,'oe').replace(/ü/g,'ue').replace(/Ä/g,'Ae').replace(/Ö/g,'Oe').replace(/Ü/g,'Ue').replace(/ß/g,'ss').replace(/[^A-Za-z0-9-]+/g,'_').replace(/^_+|_+$/g,'');
   const d = new Date(), p = n => String(n).padStart(2,'0');
-  // 1. eingegebene oder angetippte Soll-Nummer, 2. die zur Dokumentart passende Nummer (Rechnungs-Nr. bei Rechnung …), 3. erste beschriftete Nummer
+  // 1. eingegebene oder angetippte Soll-Nummer, 2. die zur Dokumentart passende Nummer (Rechnungs-Nr. bei Rechnung …), sonst ohne Nummer
   const key = {'Rechnung':/rechnung|invoice/i, 'Gutschrift':/gutschrift|rechnung/i, 'Lieferschein':/lieferschein|\bLS\b/i, 'CMR-Frachtbrief':/cmr|fracht/i, 'Palettenschein':/palett|lademittel/i,
     'Auftrag / Bestellung':/auftrag|bestell/i, 'Wiegeschein':/wiege|w[äa]ge/i, 'Versicherungsdokument':/versicherung|police/i}[r.dokumentart];
-  const all = r.felder.nummern.concat(r.felder.alle_nummern), typed = key && all.find(x => key.test(x.bezeichnung));
-  const nr = r.soll || (typed || r.felder.nummern[0] || r.felder.alle_nummern[0] || {}).wert;
+  const typed = key && r.felder.alle_nummern.find(x => key.test(x.bezeichnung));
+  const nr = r.soll || (typed || {}).wert; // keine passende Nummer: lieber ohne Nummer als mit einer falschen
   return [tr(r.dokumentart === 'Unbekannt' ? 'Dokument' : r.dokumentart), tr(nr), `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`].filter(Boolean).join('_') + '.pdf';
 }
 async function makePdf(canvas, tx){
-  const jpg = new Uint8Array(await (await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85))).arrayBuffer());
+  const jpg = new Uint8Array(await (await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.72))).arrayBuffer());
   const W = canvas.width, H = canvas.height, pw = 595.28, ph = Math.abs(H / W - Math.SQRT2) < 0.02 ? 841.89 : +(pw * H / W).toFixed(2);
   const enc = s => { const out = []; for (const ch of s) { let c = ch.codePointAt(0); if (c === 8364) c = 128; else if (c > 255) c = 63; out.push(c); } return out; };
   const pstr = s => '(' + enc(s).map(c => c === 40 || c === 41 || c === 92 ? '\\' + String.fromCharCode(c) : c < 32 || c > 126 ? '\\' + c.toString(8).padStart(3,'0') : String.fromCharCode(c)).join('') + ')';
@@ -483,8 +488,8 @@ function showDoc(r){
     <h3>Alle Nummern im Dokument (${f.alle_nummern.length})</h3>
     <p class="hint" style="margin-top:0">Antippen (hier oder direkt auf die Zeile im Bild) übernimmt eine Nummer als Soll-Nummer. Die Bezeichnung stammt aus dem Dokument selbst.</p>
     <ul class="list nums">${f.alle_nummern.map((n, i) => `<li><button type="button" data-n="${i}"><small>${esc(n.bezeichnung)}</small><b>${esc(n.wert)}</b></button></li>`).join('') || '<li><small>Keine Nummern erkannt</small></li>'}</ul>
-    <h3>Ausgelesene Angaben</h3>
-    <dl class="kv">${kv('Beschriftete Nummern', f.nummern.map(n => n.bezeichnung + ': ' + n.wert))}${kv('Datum', f.daten)}${kv('Beträge', f.betraege)}${kv('Kennzeichen', f.kennzeichen)}${!f.nummern.length && !f.daten.length && !f.betraege.length ? '<dt>–</dt><dd>Keine Felder erkannt</dd>' : ''}</dl>
+    <h3>Weitere Angaben</h3>
+    <dl class="kv">${kv('Datum', f.daten)}${kv('Beträge', f.betraege)}${kv('Kennzeichen', f.kennzeichen)}${!f.daten.length && !f.betraege.length && !f.kennzeichen.length ? '<dt>–</dt><dd>Keine weiteren Angaben erkannt</dd>' : ''}</dl>
     <h3>PDF</h3>
     <p class="hint" style="margin-top:0">${esc(r.pdf_name)} · ${(r.pdf.size/1024).toFixed(0)} KB · durchsuchbar (Text unsichtbar hinterlegt) · ${r.zuschnitt === 'kein' ? 'ohne Zuschnitt' : 'zugeschnitten und entzerrt'}</p>
     <div class="actions" style="margin-top:6px"><button class="pri" id="d-pdf" type="button">PDF speichern</button><button id="d-corners" type="button">Ecken anpassen</button><button id="d-share" type="button">PDF teilen</button><button id="d-view" type="button">PDF ansehen</button></div>
