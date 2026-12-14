@@ -178,7 +178,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '17'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '18'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -646,7 +646,17 @@ function route(){ let v = (location.hash || '').slice(1); if (!['dokument','test
 addEventListener('hashchange', route); route();
 
 startWorker();
-if ('serviceWorker' in navigator && location.protocol === 'https:' && !/claude|anthropic/.test(location.hostname)) navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol === 'https:' && !/claude|anthropic/.test(location.hostname)) {
+  // Neue Version: beim Öffnen und beim Zurückkehren in die App prüfen; ist eine da, einmal neu laden (Anmeldung bleibt erhalten)
+  let hatte = !!navigator.serviceWorker.controller, wartet = false;
+  const neuLaden = () => { if (true) location.reload(); else wartet = true; };
+  navigator.serviceWorker.addEventListener('controllerchange', () => { if (hatte) neuLaden(); hatte = true; });
+  navigator.serviceWorker.register('sw.js', {updateViaCache: 'none'}).then(reg => {
+    const pruefen = () => { if (wartet) return neuLaden(); if (navigator.onLine) reg.update().catch(() => {}); };
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pruefen(); });
+    addEventListener('online', pruefen); setInterval(pruefen, 5 * 60 * 1000);
+  }).catch(() => {});
+}
 }
 </script>
 </body>
