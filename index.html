@@ -150,7 +150,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '11'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '12'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -258,6 +258,7 @@ function alleNummern(lines){
     out.push({bezeichnung: label, wert}); };
   lines.forEach((l0, li) => {
     if (plateFrom([l0])) return;
+    if (/\b(postfach|telefon|tel\.?|telefax|fax|mobil|hotline|phone)\b|^\s*\+\d/i.test(l0)) return; // Telefon, Fax, Postfach sind keine Belegnummern
     let l = l0;
     const iban = l.match(IBAN_RE);
     if (iban && /\d{4}/.test(iban[1]) && /^[A-Z]{2}\d{2}/.test(iban[1].replace(/\s/g,''))) { add('IBAN', iban[1].replace(/\s+/g,' ').trim()); l = l.replace(iban[1], ' '); }
@@ -268,7 +269,9 @@ function alleNummern(lines){
       const before = l.slice(0, m.index), colon = before.lastIndexOf(':');
       const words = s => s.split(/\s+/).filter(w => w && !/\d/.test(w));
       let label = words((colon >= 0 ? before.slice(0, colon) : before).replace(/[:\s]+$/,'')).slice(-3).join(' ');
-      if (!label && li > 0 && /[:]\s*$|nummer|nr\.?$/i.test(lines[li-1])) label = words(lines[li-1].replace(/[:\s]+$/,'')).slice(-3).join(' ');
+      // Beschriftung in eigener Zeile davor (Tabellen: „IBAN | DE40…“, „Verwendungszweck | 755…“)
+      const prev = li > 0 ? lines[li-1].trim() : '';
+      if (!label && prev && !/\d/.test(prev) && (/[:]\s*$|nummer|nr\.?$/i.test(prev) || (prev.split(/\s+/).length <= 3 && !/[.!?,]$/.test(prev)))) label = words(prev.replace(/[:\s]+$/,'')).slice(-3).join(' ');
       if (label && /^[a-zäöü]/.test(label) && li > 0 && /[A-Za-zÄÖÜäöüß]-\s*$/.test(lines[li-1])) label = lines[li-1].trim().split(/\s+/).pop().replace(/-$/,'') + label;
       const pre = (colon >= 0 ? before.slice(colon + 1) : '').trim();
       const wert = /^[A-Z]{1,4}$/i.test(pre) ? pre + ' ' + t : t;
