@@ -178,10 +178,11 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '19'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '20'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 let versuche = 0;
 function startWorker(){
+  $('#prog').parentElement.style.opacity = 1; $('#stat').textContent = 'Texterkennung startet …';
   readyP = einmalStarten().catch(async e => {
     // iPhone: ist der Speicher noch von einer vorigen Sitzung belegt, schlägt der Start mit „out of memory“ fehl. Worker beenden, kurz warten, neu versuchen.
     while (versuche < 3 && /memory|backend|wasm/i.test(e.message || '')) {
@@ -194,7 +195,13 @@ function startWorker(){
   });
   readyP.catch(e => { $('#stat').innerHTML = 'Texterkennung nicht geladen: ' + esc(e.message) + (/memory/i.test(e.message) ? ' · Das iPhone hat gerade zu wenig freien Speicher: bitte andere Apps und Safari-Tabs schließen und <a href="javascript:location.reload()">neu laden</a>.' : ''); });
 }
-addEventListener('pagehide', () => { try { worker && worker.terminate(); } catch {} });
+// Texterkennung erst beim ersten Dokument starten und nach 60 s Ruhe wieder freigeben (schont Speicher und Akku)
+let freiTimer = null;
+function bereitMachen(){ clearTimeout(freiTimer); if (!readyP) { versuche = 0; startWorker(); } return readyP; }
+function freigeben(sofort){ clearTimeout(freiTimer); const weg = () => { if (worker && !pending.size) { try { worker.terminate(); } catch {} worker = null; readyP = null; ready = false; $('#dot').classList.remove('on'); $('#stat').textContent = 'Bereit, Texterkennung startet beim nächsten Dokument'; } };
+  if (sofort) weg(); else freiTimer = setTimeout(weg, 60000); }
+addEventListener('pagehide', () => freigeben(true));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') freigeben(true); });
 function einmalStarten(){
   return new Promise((res, rej) => {
     try { worker = new Worker('worker.js?v=' + APP_VERSION, {type:'module'}); } catch (e) { rej(e); return; }
@@ -357,7 +364,10 @@ function match0(soll, lines){
 // Liest das Dokument mit PaddleOCR (findet Textzeilen, richtet schräge Zeilen gerade, liest sie)
 // quad: undefined = Ecken automatisch suchen, null = ohne Zuschnitt, [[x,y]×4] = von Hand gesetzt (Bildpixel des Originals)
 async function lesen(src, onStep, quad){
-  await readyP;
+  try { return await lesenIntern(src, onStep, quad); } finally { freigeben(); }
+}
+async function lesenIntern(src, onStep, quad){
+  await bereitMachen();
   const orig = rasterize(await toImage(src), 2400).canvas;
   const auto = quad === undefined; if (auto) quad = findQuad(orig);
   const canvas = enhance(quad ? warp(orig, quad) : orig);
@@ -612,7 +622,7 @@ window.addEventListener('message', async e => {
   (e.source || window.parent).postMessage({typ:'documentcheck.ergebnis', anfrage:d.id ?? null, ergebnis:out}, '*');
 });
 window.__findQuad = findQuad;
-window.DocumentCheck = {bereit: () => readyP, pruefen: (src, soll) => dokument(src, soll).then(clean), text: src => lesen(src).then(r => r.tx)};
+window.DocumentCheck = {bereit: () => bereitMachen(), pruefen: (src, soll) => dokument(src, soll).then(clean), text: src => lesen(src).then(r => r.tx)};
 
 // ---------- Testlauf ----------
 const EXPECT = [['Gutschrift',/gutschrift|credit/i],['Rechnung',/rechnung|invoice/i],['Lieferschein',/lieferschein|delivery/i],['CMR-Frachtbrief',/cmr|frachtbrief/i],['Palettenschein',/palett|lademittel/i],
@@ -659,7 +669,7 @@ function route(){ let v = (location.hash || '').slice(1); if (!['dokument','test
   document.querySelectorAll('nav a').forEach(a => a.dataset.v === v ? a.setAttribute('aria-current','page') : a.removeAttribute('aria-current')); }
 addEventListener('hashchange', route); route();
 
-startWorker();
+$('#stat').textContent = 'Bereit, Texterkennung startet beim ersten Dokument'; $('#prog').parentElement.style.opacity = 0;
 if ('serviceWorker' in navigator && location.protocol === 'https:' && !/claude|anthropic/.test(location.hostname)) {
   // Neue Version: beim Öffnen und beim Zurückkehren in die App prüfen; ist eine da, einmal neu laden (Anmeldung bleibt erhalten)
   let hatte = !!navigator.serviceWorker.controller, wartet = false;
