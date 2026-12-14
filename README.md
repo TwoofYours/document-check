@@ -1,22 +1,24 @@
 # Document Check
 
-Web-Modul zur Erkennung und Prüfung von Frachtdokumenten, läuft komplett auf dem Gerät (iPhone, Android, Laptop), auch offline. Bildmodell: [Mirage](https://cactuscompute.com/blog/mirage) von Cactus Compute (22 MB, Apache 2.0), ausgeführt als WebAssembly im Browser.
-
-**Ablauf:** Soll-Nummer eingeben → Beleg fotografieren → Dokumentart (Lieferschein, CMR-Frachtbrief, Rechnung, Gutschrift, Packliste, Auftrag/Bestellung, Zolldokument, Wiegeschein, Versicherungsdokument) → Nummern, Daten, Beträge, Kennzeichen → Abgleich: `gefunden`, `pruefen` oder `nicht_gefunden` (mit ähnlichster Nummer im Dokument). Zusätzlich listet `felder.alle_nummern` jede nummernartige Angabe mit Beschriftung (Kundennummer, Versicherungsnummer, IBAN …); Antippen übernimmt sie als Soll-Nummer.
-
-Das Dokument wird in überlappenden Streifen gelesen; dadurch erkennt die kleine Texterkennung deutlich mehr Zeilen.
-
-> Die Texterkennung von Mirage ist klein und nicht fehlerfrei. Bei „Bitte prüfen“ oder Rot das Original ansehen. Für den Produktivbetrieb empfiehlt sich als Texterkennung Apple Vision (iOS) bzw. Google ML Kit (Android); die Schnittstelle bleibt gleich.
+Web-Modul zur Erkennung und Prüfung von Frachtdokumenten. Läuft komplett auf dem Gerät (iPhone, Android, Laptop), auch offline, kostenlos.
 
 Adresse: https://twoofyours.github.io/document-check/
 
-## Nutzung auf dem iPhone
-Seite in Safari öffnen, warten bis „Mirage bereit“ erscheint, dann Teilen → „Zum Home-Bildschirm“. Danach startet die App offline.
+**Ablauf:** Soll-Nummer eingeben (auch nachträglich) → Beleg fotografieren →
+- Dokumentart: Lieferschein, CMR-Frachtbrief, Palettenschein, Rechnung, Gutschrift, Packliste, Auftrag/Bestellung, Zolldokument, Wiegeschein, Versicherungsdokument
+- alle Nummern mit Beschriftung (`felder.alle_nummern`), Daten, Beträge, Kennzeichen
+- Abgleich: `gefunden`, `pruefen` (fast gleich, z. B. O/0) oder `nicht_gefunden` (mit ähnlichster Nummer)
+- **PDF sofort:** durchsuchbares PDF (Foto + unsichtbarer Text), speichern, teilen oder an die aufrufende App übergeben
+
+**Texterkennung:** [PaddleOCR PP-OCRv5](https://huggingface.co/PaddlePaddle) (Textzeilen finden: `PP-OCRv5_mobile_det`, Lesen: `latin_PP-OCRv5_mobile_rec`, Apache 2.0) über [onnxruntime-web](https://onnxruntime.ai/) (MIT) als WebAssembly. Schräge Zeilen werden einzeln gerade gerichtet. Download beim ersten Start ca. 24 MB, danach offline.
+
+## Nutzung auf dem iPhone / Android
+Seite öffnen, warten bis „Texterkennung bereit“ erscheint, dann Teilen → „Zum Home-Bildschirm“ (Android: Menü → „App installieren“).
 
 ## Aufruf aus anderer Software
-- **Link:** `?soll=LS-2026-48213&zurueck=https://ihre-app.de/rueckgabe` → „Ergebnis übergeben“ öffnet `zurueck?ergebnis=<JSON>`.
-- **iframe:** `frame.contentWindow.postMessage({ aktion: 'pruefen', soll: 'LS-2026-48213', bild: datei, id: 1 }, '*')` → Antwort `{ typ: 'documentcheck.ergebnis', anfrage: 1, ergebnis: {...} }`.
-- **JavaScript:** `await DocumentCheck.pruefen(blob, 'LS-2026-48213')`.
+- **Link:** `?soll=LS-2026-48213&zurueck=https://ihre-app.de/rueckgabe` → „Ergebnis übergeben“ öffnet `zurueck?ergebnis=<JSON>` (ohne PDF und Volltext).
+- **iframe:** `frame.contentWindow.postMessage({ aktion: 'pruefen', soll: 'LS-2026-48213', bild: datei, id: 1 }, '*')` → Antwort `{ typ: 'documentcheck.ergebnis', anfrage: 1, ergebnis: {..., pdf: Blob, pdf_name} }`.
+- **JavaScript:** `await DocumentCheck.pruefen(blob, 'LS-2026-48213')` (mit `pdf` als Blob), `await DocumentCheck.text(blob)` (nur Textzeilen).
 
 ## Dateien
-`index.html` (App), `worker.js` (Modell im Hintergrund), `sw.js` (Offline-Speicher), `engine/` (Cactus-Engine 4.2.2 als WebAssembly + `mirage.cact`).
+`index.html` (App), `worker.js` (Texterkennung im Hintergrund), `engine/ocr-core.js` (Zeilen finden, gerade richten, lesen), `engine/ort*` (onnxruntime-web), `models/` (PP-OCRv5), `sw.js` (Offline-Speicher).
