@@ -150,7 +150,7 @@ function toast(t){const e=$('#toast');e.textContent=t;e.hidden=false;clearTimeou
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '4'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '6'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 function startWorker(){
   readyP = new Promise((res, rej) => {
@@ -228,10 +228,12 @@ const TYPES = [
   {name:'Auftrag / Bestellung', re:[/auftragsbest[äa]tigung|bestellung|purchase order|transportauftrag|frachtauftrag/i]},
   {name:'Zolldokument', re:[/\bzoll|customs|\bMRN\b|\bT1\b|ausfuhrbegleit/i]},
   {name:'Wiegeschein', re:[/wiegeschein|w[äa]geschein|weighing/i]},
-  {name:'Versicherungsdokument', re:[/versicherungs(schein|nummer|nehmer|police|bescheinigung)|beitragsrechnung|police/i, /versicherung/i, /\bbeitrag/i, /schadennummer|schadensnummer/i]}
+  {name:'Versicherungsdokument', fallback:true, re:[/versicherungs(schein|nummer|nehmer|police|bescheinigung)|police/i, /versicherung/i, /\bbeitrag/i, /schadennummer|schadensnummer/i]}
 ];
 function classify(lines){
-  const scores = TYPES.map(t => { let s = 0; lines.forEach((l, i) => t.re.forEach((r, k) => { if (r.test(l)) s += (k === 0 ? 2 : 1) * (i < 4 ? 2 : 1); })); return {name:t.name, s}; });
+  const scores = TYPES.map(t => { let s = 0; lines.forEach((l, i) => t.re.forEach((r, k) => { if (r.test(l)) s += (k === 0 ? 2 : 1) * (i < 4 ? 2 : 1); })); return {name:t.name, s, fallback:t.fallback}; });
+  // Auffang-Arten (Versicherungsdokument) zählen nur, wenn keine echte Belegart passt
+  if (scores.some(x => !x.fallback && x.s)) scores.forEach(x => { if (x.fallback) x.s = 0; });
   const g = scores.find(x => x.name === 'Gutschrift'), r = scores.find(x => x.name === 'Rechnung'); if (g.s && r.s) r.s = Math.max(0, r.s - g.s);
   scores.sort((a,b) => b.s - a.s); const sum = scores.reduce((a,b) => a + b.s, 0);
   return scores[0].s ? {art:scores[0].name, sicherheit:+(scores[0].s/sum).toFixed(2)} : {art:'Unbekannt', sicherheit:0};
@@ -287,19 +289,88 @@ function match(soll, lines){
   return {status:'nicht_gefunden', fundstelle:null, aehnlichste: near && near.abweichung <= Math.ceil(f.length / 2) ? near : null};
 }
 // Liest das Dokument mit PaddleOCR (findet Textzeilen, richtet schräge Zeilen gerade, liest sie)
-async function lesen(src, onStep){
+// quad: undefined = Ecken automatisch suchen, null = ohne Zuschnitt, [[x,y]×4] = von Hand gesetzt (Bildpixel des Originals)
+async function lesen(src, onStep, quad){
   await readyP;
-  const r = rasterize(await toImage(src), 2400);
-  const canvas = r.canvas;
+  const orig = rasterize(await toImage(src), 2400).canvas;
+  const auto = quad === undefined; if (auto) quad = findQuad(orig);
+  const canvas = enhance(quad ? warp(orig, quad) : orig);
+  const r = rasterize(canvas, 2400);
   const d = await call({cmd:'ocr', rgb:r.rgb, width:r.width, height:r.height}, [r.rgb.buffer], onStep);
-  return {tx: d.lines, ms: d.ms, canvas};
+  return {tx: d.lines, ms: d.ms, canvas, scan:{orig, quad, auto}};
 }
-async function dokument(src, soll, onStep){
-  const {tx: raw, ms, canvas} = await lesen(src, onStep);
+
+// ---------- Scanner: Ecken finden, entzerren, aufhellen ----------
+// Papier ist meist heller als der Untergrund: Otsu-Schwelle, größte helle Fläche, deren äußerste Punkte = Ecken
+function findQuad(src){
+  const s = Math.min(1, 480 / Math.max(src.width, src.height)), w = Math.round(src.width*s), h = Math.round(src.height*s);
+  const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', {willReadFrequently:true}); g.drawImage(src, 0, 0, w, h);
+  const px = g.getImageData(0, 0, w, h).data, n = w*h; let y = new Float32Array(n);
+  for (let i = 0; i < n; i++) y[i] = 0.299*px[i*4] + 0.587*px[i*4+1] + 0.114*px[i*4+2];
+  for (let pass = 0; pass < 2; pass++) { const o = new Float32Array(n); for (let j = 1; j < h-1; j++) for (let i = 1; i < w-1; i++) { let a = 0; for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) a += y[(j+dj)*w + i+di]; o[j*w+i] = a/9; } y = o; }
+  const hist = new Array(256).fill(0); for (let i = 0; i < n; i++) hist[Math.min(255, y[i]|0)]++;
+  let sum = 0; for (let i = 0; i < 256; i++) sum += i*hist[i];
+  let sB = 0, wB = 0, best = 0, t = 128; for (let i = 0; i < 256; i++) { wB += hist[i]; if (!wB) continue; const wF = n - wB; if (!wF) break; sB += i*hist[i]; const mB = sB/wB, mF = (sum-sB)/wF, v = wB*wF*(mB-mF)**2; if (v > best) { best = v; t = i; } }
+  const lab = new Int32Array(n), st = new Int32Array(n); let bestId = 0, bestN = 0, id = 0;
+  for (let i = 0; i < n; i++) { if (lab[i] || y[i] <= t) continue; id++; let sp = 0, cnt = 0; st[sp++] = i; lab[i] = id;
+    while (sp) { const p = st[--sp], x = p % w; cnt++;
+      if (x > 0 && !lab[p-1] && y[p-1] > t) { lab[p-1] = id; st[sp++] = p-1; } if (x < w-1 && !lab[p+1] && y[p+1] > t) { lab[p+1] = id; st[sp++] = p+1; }
+      if (p >= w && !lab[p-w] && y[p-w] > t) { lab[p-w] = id; st[sp++] = p-w; } if (p < n-w && !lab[p+w] && y[p+w] > t) { lab[p+w] = id; st[sp++] = p+w; } }
+    if (cnt > bestN) { bestN = cnt; bestId = id; } }
+  if (bestN < n * 0.15) return null;
+  let tl, tr, br, bl, a = 1e9, b = -1e9, c2 = -1e9, d = 1e9;
+  for (let i = 0; i < n; i++) if (lab[i] === bestId) { const x = i % w, yy = (i - x) / w;
+    if (x+yy < a) { a = x+yy; tl = [x,yy]; } if (x+yy > b) { b = x+yy; br = [x,yy]; } if (x-yy > c2) { c2 = x-yy; tr = [x,yy]; } if (x-yy < d) { d = x-yy; bl = [x,yy]; } }
+  const q = [tl, tr, br, bl].map(([x, yy]) => [(x + 0.5) / s, (yy + 0.5) / s]);
+  const area = Math.abs(q.reduce((acc, p, i) => { const r = q[(i+1)%4]; return acc + p[0]*r[1] - r[0]*p[1]; }, 0)) / 2;
+  if (area > src.width * src.height * 0.95) return null; // Blatt füllt schon das ganze Bild
+  return q;
+}
+function homography(from, to){ // 8 Unbekannte, Gauß-Elimination
+  const A = [], B = [];
+  for (let i = 0; i < 4; i++) { const [x, y] = from[i], [u, v] = to[i];
+    A.push([x, y, 1, 0, 0, 0, -u*x, -u*y]); B.push(u); A.push([0, 0, 0, x, y, 1, -v*x, -v*y]); B.push(v); }
+  for (let c = 0; c < 8; c++) { let m = c; for (let r = c+1; r < 8; r++) if (Math.abs(A[r][c]) > Math.abs(A[m][c])) m = r;
+    [A[c], A[m]] = [A[m], A[c]]; [B[c], B[m]] = [B[m], B[c]];
+    for (let r = 0; r < 8; r++) if (r !== c) { const f = A[r][c] / A[c][c]; for (let k = c; k < 8; k++) A[r][k] -= f*A[c][k]; B[r] -= f*B[c]; } }
+  return B.map((b, i) => b / A[i][i]).concat(1);
+}
+function warp(src, q){
+  const d = (a, b) => Math.hypot(a[0]-b[0], a[1]-b[1]);
+  let W = Math.round((d(q[0],q[1]) + d(q[3],q[2])) / 2), H = Math.round((d(q[0],q[3]) + d(q[1],q[2])) / 2);
+  const r = H / W; if (Math.abs(r - Math.SQRT2) < 0.12) H = Math.round(W * Math.SQRT2); // fast A4 → genau A4
+  const k = Math.min(1, 2480 / Math.max(W, H)); W = Math.round(W*k); H = Math.round(H*k);
+  const m = homography([[0,0],[W,0],[W,H],[0,H]], q);
+  const sc = src.getContext('2d', {willReadFrequently:true}).getImageData(0, 0, src.width, src.height), sp = sc.data, SW = src.width, SH = src.height;
+  const out = document.createElement('canvas'); out.width = W; out.height = H; const og = out.getContext('2d'), od = og.createImageData(W, H), op = od.data;
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
+    const z = m[6]*x + m[7]*y + 1, fx = Math.min(SW-1.001, Math.max(0, (m[0]*x + m[1]*y + m[2]) / z)), fy = Math.min(SH-1.001, Math.max(0, (m[3]*x + m[4]*y + m[5]) / z));
+    const x0 = fx|0, y0 = fy|0, ax = fx - x0, ay = fy - y0, i0 = (y0*SW + x0)*4, i1 = i0 + 4, i2 = i0 + SW*4, i3 = i2 + 4, o = (y*W + x)*4;
+    for (let c = 0; c < 3; c++) op[o+c] = (sp[i0+c]*(1-ax) + sp[i1+c]*ax)*(1-ay) + (sp[i2+c]*(1-ax) + sp[i3+c]*ax)*ay;
+    op[o+3] = 255; }
+  og.putImageData(od, 0, 0); return out;
+}
+// Papier weiß, Schatten weg: Hintergrundhelligkeit je Bereich schätzen (hellster Punkt je Kachel) und herausrechnen
+function enhance(c){
+  const W = c.width, H = c.height, g = c.getContext('2d', {willReadFrequently:true}), im = g.getImageData(0, 0, W, H), p = im.data;
+  const B = Math.max(8, Math.round(Math.max(W, H) / 120)), gw = Math.ceil(W / B), gh = Math.ceil(H / B);
+  let bg = new Float32Array(gw * gh);
+  for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y*W + x)*4, l = 0.299*p[i] + 0.587*p[i+1] + 0.114*p[i+2], k = ((y / B)|0)*gw + ((x / B)|0); if (l > bg[k]) bg[k] = l; }
+  const filt = (src, fn) => { const o = new Float32Array(src.length); for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) { const v = []; for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) { const yy = Math.min(gh-1, Math.max(0, y+dy)), xx = Math.min(gw-1, Math.max(0, x+dx)); v.push(src[yy*gw + xx]); } o[y*gw + x] = fn(v); } return o; };
+  const mx = v => Math.max(...v), mean = v => v.reduce((a, b) => a + b, 0) / v.length;
+  bg = filt(filt(bg, mx), mx); bg = filt(filt(bg, mean), mean); // Schrift überdecken, dann glätten
+  for (let y = 0; y < H; y++) { const fy = Math.min(gh - 1.001, Math.max(0, y / B - 0.5)), y0 = fy|0, ay = fy - y0;
+    for (let x = 0; x < W; x++) { const fx = Math.min(gw - 1.001, Math.max(0, x / B - 0.5)), x0 = fx|0, ax = fx - x0, k = y0*gw + x0;
+      const b = (bg[k]*(1-ax) + bg[k+1]*ax)*(1-ay) + (bg[k+gw]*(1-ax) + bg[k+gw+1]*ax)*ay, f = 248 / Math.max(b, 25), i = (y*W + x)*4;
+      for (let ch = 0; ch < 3; ch++) { let v = p[i+ch] * f; v = v > 235 ? 255 : v * 1.05 - 8; p[i+ch] = v < 0 ? 0 : v > 255 ? 255 : v; } } }
+  g.putImageData(im, 0, 0); return c;
+}
+async function dokument(src, soll, onStep, quad){
+  const {tx: raw, ms, canvas, scan} = await lesen(src, onStep, quad);
   const tx = raw.slice().sort((a,b) => (Math.abs(a.bbox[1]-b.bbox[1]) < 8 ? a.bbox[0]-b.bbox[0] : a.bbox[1]-b.bbox[1]));
   const lines = tx.map(t => t.string);
   const c = classify(lines), m = match((soll||'').trim(), lines);
-  const r = {modul:'document-check', dokumentart:c.art, sicherheit:c.sicherheit, soll:(soll||'').trim() || null, abgleich:m, felder:fields(lines), text:lines, dauer_ms:ms, _canvas:canvas, _tx:tx};
+  const r = {modul:'document-check', dokumentart:c.art, sicherheit:c.sicherheit, zuschnitt:scan.quad ? (scan.auto ? 'automatisch' : 'manuell') : 'kein', soll:(soll||'').trim() || null, abgleich:m, felder:fields(lines), text:lines, dauer_ms:ms, _canvas:canvas, _tx:tx, _scan:scan};
   r.pdf = await makePdf(canvas, tx); r.pdf_name = pdfName(r);
   return r;
 }
@@ -313,7 +384,7 @@ function pdfName(r){
 }
 async function makePdf(canvas, tx){
   const jpg = new Uint8Array(await (await new Promise(r => canvas.toBlob(r, 'image/jpeg', 0.85))).arrayBuffer());
-  const W = canvas.width, H = canvas.height, pw = 595.28, ph = +(pw * H / W).toFixed(2);
+  const W = canvas.width, H = canvas.height, pw = 595.28, ph = Math.abs(H / W - Math.SQRT2) < 0.02 ? 841.89 : +(pw * H / W).toFixed(2);
   const enc = s => { const out = []; for (const ch of s) { let c = ch.codePointAt(0); if (c === 8364) c = 128; else if (c > 255) c = 63; out.push(c); } return out; };
   const pstr = s => '(' + enc(s).map(c => c === 40 || c === 41 || c === 92 ? '\\' + String.fromCharCode(c) : c < 32 || c > 126 ? '\\' + c.toString(8).padStart(3,'0') : String.fromCharCode(c)).join('') + ')';
   let text = 'BT 3 Tr\n';
@@ -342,10 +413,10 @@ $('#soll').value = params.get('soll') || store.get('documentcheck.soll') || '';
 $('#soll').addEventListener('input', () => store.set('documentcheck.soll', $('#soll').value));
 let lastDoc = null, lastSrc = null;
 const VERD = {gefunden:['v-ok','Nummer gefunden'], pruefen:['v-warn','Bitte prüfen'], nicht_gefunden:['v-bad','Nummer nicht gefunden'], keine_vorgabe:['v-none','Keine Soll-Nummer angegeben']};
-async function analyseDoc(src){
+async function analyseDoc(src, quad){
   lastSrc = src; const st = $('#d-stage'); if (!st.querySelector('canvas.view')) st.innerHTML = '<div class="empty">Bild wird vorbereitet …</div>';
   busy(st, ready ? 'Suche Textzeilen …' : 'Warte auf Texterkennung …'); $('#d-out').innerHTML = '';
-  try { const r = await dokument(src, $('#soll').value, (i, n) => busy(st, `Lese Zeile ${i} von ${n} …`)); lastDoc = r; showDoc(r); }
+  try { const r = await dokument(src, $('#soll').value, (i, n) => busy(st, `Lese Zeile ${i} von ${n} …`), quad); lastDoc = r; showDoc(r); }
   catch (e) { $('#d-out').innerHTML = `<p class="hint">Analyse fehlgeschlagen: ${esc(e.message)}</p>`; }
   busy(st, null);
 }
@@ -363,12 +434,13 @@ function showDoc(r){
     <h3>Ausgelesene Angaben</h3>
     <dl class="kv">${kv('Beschriftete Nummern', f.nummern.map(n => n.bezeichnung + ': ' + n.wert))}${kv('Datum', f.daten)}${kv('Beträge', f.betraege)}${kv('Kennzeichen', f.kennzeichen)}${!f.nummern.length && !f.daten.length && !f.betraege.length ? '<dt>–</dt><dd>Keine Felder erkannt</dd>' : ''}</dl>
     <h3>PDF</h3>
-    <p class="hint" style="margin-top:0">${esc(r.pdf_name)} · ${(r.pdf.size/1024).toFixed(0)} KB · durchsuchbar (Text unsichtbar hinterlegt)</p>
-    <div class="actions" style="margin-top:6px"><button class="pri" id="d-pdf" type="button">PDF speichern</button><button id="d-share" type="button">PDF teilen</button><button id="d-view" type="button">PDF ansehen</button></div>
+    <p class="hint" style="margin-top:0">${esc(r.pdf_name)} · ${(r.pdf.size/1024).toFixed(0)} KB · durchsuchbar (Text unsichtbar hinterlegt) · ${r.zuschnitt === 'kein' ? 'ohne Zuschnitt' : 'zugeschnitten und entzerrt'}</p>
+    <div class="actions" style="margin-top:6px"><button class="pri" id="d-pdf" type="button">PDF speichern</button><button id="d-corners" type="button">Ecken anpassen</button><button id="d-share" type="button">PDF teilen</button><button id="d-view" type="button">PDF ansehen</button></div>
     <div class="actions"><button class="pri" id="d-send" type="button">Ergebnis übergeben</button><button id="d-json" type="button">JSON kopieren</button></div>
     <details open><summary>Gelesener Text (${r.text.length} Zeilen)</summary><ol class="ocr">${r.text.map(l => `<li${l === r.abgleich.fundstelle ? ' class="hit"' : ''}>${esc(l)}</li>`).join('')}</ol></details>
     <div class="note">Texterkennung: PaddleOCR (PP-OCRv5), läuft komplett auf diesem Gerät. Bei „Bitte prüfen“ oder Rot das Original ansehen; unscharfe oder handschriftliche Belege werden schlechter gelesen.</div>`;
   $('#d-send').onclick = () => deliver(clean(r));
+  $('#d-corners').onclick = () => editCorners(r);
   $('#d-out .nums').onclick = e => { const b = e.target.closest('[data-n]'); if (!b) return; $('#soll').value = f.alle_nummern[+b.dataset.n].wert; store.set('documentcheck.soll', $('#soll').value); recheck(); window.scrollTo({top: $('.verdict').offsetTop - 80, behavior:'smooth'}); };
   $('#d-json').onclick = () => copy(JSON.stringify(jsonOnly(r), null, 2));
   $('#d-pdf').onclick = () => { const u = URL.createObjectURL(r.pdf), a = document.createElement('a'); a.href = u; a.download = r.pdf_name; document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(u), 60000); };
@@ -380,7 +452,29 @@ function recheck(){ if (!lastDoc) return; lastDoc.soll = $('#soll').value.trim()
 let reT; $('#soll').addEventListener('input', () => { clearTimeout(reT); reT = setTimeout(recheck, 500); });
 const clean = r => Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith('_')));
 const jsonOnly = r => Object.fromEntries(Object.entries(clean(r)).filter(([k]) => k !== 'pdf'));
-onPick($('#d-cam'), analyseDoc); onPick($('#d-file'), analyseDoc);
+onPick($('#d-cam'), f => analyseDoc(f)); onPick($('#d-file'), f => analyseDoc(f));
+
+// Ecken von Hand anpassen
+function editCorners(r){
+  const st = $('#d-stage'), src = r._scan.orig, W = src.width, H = src.height;
+  let q = (r._scan.quad || [[W*0.05,H*0.05],[W*0.95,H*0.05],[W*0.95,H*0.95],[W*0.05,H*0.95]]).map(p => p.slice());
+  st.innerHTML = ''; const c = document.createElement('canvas'); c.className = 'view'; c.width = W; c.height = H; c.style.touchAction = 'none'; st.append(c);
+  const g = c.getContext('2d'), R = Math.max(W, H) / 28;
+  const paint = () => { g.drawImage(src, 0, 0); g.fillStyle = 'rgba(0,0,0,.45)'; g.beginPath(); g.rect(0, 0, W, H); g.moveTo(...q[0]); q.slice(1).forEach(p => g.lineTo(...p)); g.closePath(); g.fill('evenodd');
+    g.strokeStyle = '#ffe600'; g.lineWidth = R/5; g.beginPath(); g.moveTo(...q[0]); q.slice(1).forEach(p => g.lineTo(...p)); g.closePath(); g.stroke();
+    q.forEach(p => { g.beginPath(); g.arc(p[0], p[1], R, 0, 7); g.fillStyle = 'rgba(255,230,0,.35)'; g.fill(); g.lineWidth = R/6; g.strokeStyle = '#111'; g.stroke(); }); };
+  const pos = e => { const b = c.getBoundingClientRect(); return [(e.clientX - b.left) / b.width * W, (e.clientY - b.top) / b.height * H]; };
+  let drag = -1;
+  c.onpointerdown = e => { const [x, y] = pos(e); let m = -1, md = 1e9; q.forEach((p, i) => { const dd = Math.hypot(p[0]-x, p[1]-y); if (dd < md) { md = dd; m = i; } }); if (md < R*3) { drag = m; c.setPointerCapture(e.pointerId); } };
+  c.onpointermove = e => { if (drag < 0) return; const [x, y] = pos(e); q[drag] = [Math.max(0, Math.min(W, x)), Math.max(0, Math.min(H, y))]; paint(); };
+  c.onpointerup = c.onpointercancel = () => { drag = -1; };
+  paint();
+  $('#d-out').innerHTML = `<p class="hint">Ziehen Sie die vier gelben Punkte auf die Ecken des Dokuments.</p>
+    <div class="actions"><button class="pri" id="q-ok" type="button">Zuschnitt übernehmen</button><button id="q-none" type="button">Ohne Zuschnitt</button><button id="q-back" type="button">Abbrechen</button></div>`;
+  $('#q-ok').onclick = () => analyseDoc(lastSrc, q);
+  $('#q-none').onclick = () => analyseDoc(lastSrc, null);
+  $('#q-back').onclick = () => showDoc(r);
+}
 
 // ---------- Übergabe / Schnittstelle ----------
 async function copy(t){ try { await navigator.clipboard.writeText(t); toast('In die Zwischenablage kopiert'); } catch { const a = document.createElement('textarea'); a.className = 'copyarea'; a.value = t; a.readOnly = true; (document.querySelector('section:not([hidden]) .actions') || document.body).after(a); a.select(); toast('Text markiert, bitte kopieren'); } }

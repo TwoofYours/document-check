@@ -5,9 +5,10 @@ Web-Modul zur Erkennung und Prüfung von Frachtdokumenten. Läuft komplett auf d
 Adresse: https://twoofyours.github.io/document-check/
 
 **Ablauf:** Soll-Nummer eingeben (auch nachträglich) → Beleg fotografieren →
-- Dokumentart: Lieferschein, CMR-Frachtbrief, Palettenschein, Rechnung, Gutschrift, Packliste, Auftrag/Bestellung, Zolldokument, Wiegeschein, Versicherungsdokument
+- Dokumentart: Lieferschein, CMR-Frachtbrief, Palettenschein, Rechnung, Gutschrift, Packliste, Auftrag/Bestellung, Zolldokument, Wiegeschein (Versicherungsdokument nur, wenn keine andere Art passt)
 - alle Nummern mit Beschriftung (`felder.alle_nummern`), Daten, Beträge, Kennzeichen
 - Abgleich: `gefunden`, `pruefen` (fast gleich, z. B. O/0) oder `nicht_gefunden` (mit ähnlichster Nummer)
+- **Scanner:** Dokumentränder werden automatisch gefunden, das Blatt zugeschnitten, entzerrt und Schatten entfernt; Ecken lassen sich von Hand nachziehen
 - **PDF sofort:** durchsuchbares PDF (Foto + unsichtbarer Text), speichern, teilen oder an die aufrufende App übergeben
 
 **Texterkennung:** [PaddleOCR PP-OCRv5](https://huggingface.co/PaddlePaddle) (Textzeilen finden: `PP-OCRv5_mobile_det`, Lesen: `latin_PP-OCRv5_mobile_rec`, Apache 2.0) über [onnxruntime-web](https://onnxruntime.ai/) (MIT) als WebAssembly. Schräge Zeilen werden einzeln gerade gerichtet. Download beim ersten Start ca. 24 MB, danach offline.
