@@ -1,7 +1,7 @@
 // Offline-Speicher.
 // App-Dateien: immer zuerst aus dem Netz (am Server vorbei an jedem Zwischenspeicher), ohne Netz aus dem Speicher.
 // Engine und Modelle: eigener Speicher, der bei App-Updates bleibt (nur DATEN erhöhen, wenn sie sich ändern).
-const C = 'document-check-v22', D = 'document-check-daten-v1';
+const C = 'document-check-v23', D = 'document-check-daten-v1';
 const APP = ['./', 'index.html', 'texte.js', 'i18n.js', 'worker.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 const DATEN = ['engine/ocr-core.js', 'engine/ort.wasm.min.mjs', 'engine/ort-wasm-simd-threaded.mjs', 'engine/ort-wasm-simd-threaded.wasm', 'models/det.onnx', 'models/rec.onnx', 'models/dict.json', 'engine/pdf.min.mjs', 'engine/pdf.worker.min.mjs'];
 const istDaten = p => p.includes('/engine/') || p.includes('/models/');
