@@ -183,7 +183,7 @@ function toast(m){const e=$('#toast');e.textContent=t(m);e.hidden=false;clearTim
 function stamp(){const d=new Date(),p=n=>String(n).padStart(2,'0');return `${p(d.getDate())}.${p(d.getMonth()+1)}.${d.getFullYear()} ${p(d.getHours())}:${p(d.getMinutes())}`}
 
 // ---------- Texterkennung im Worker ----------
-const APP_VERSION = '22'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
+const APP_VERSION = '23'; // bei jeder Änderung erhöhen: umgeht alte Zwischenspeicher
 let worker, ready = false, seq = 0; const pending = new Map(); let readyP;
 let versuche = 0;
 function startWorker(){
@@ -221,7 +221,7 @@ function einmalStarten(){
       pending.delete(d.id); d.ok ? p.res(d) : p.rej(new Error(d.error));
     };
     worker.onerror = e => rej(new Error(e.message || 'Worker-Fehler'));
-    call({cmd:'init'}).then(() => { ready = true; $('#dot').classList.add('on'); $('#prog').style.width='100%'; setTimeout(() => $('#prog').parentElement.style.opacity = 0, 600);
+    call({cmd:'init', rechenweg: new URLSearchParams(location.search).get('rechenweg')}).then(() => { ready = true; $('#dot').classList.add('on'); $('#prog').style.width='100%'; setTimeout(() => $('#prog').parentElement.style.opacity = 0, 600);
       $('#stat').textContent = 'Texterkennung bereit, rechnet lokal'; res(); }, rej);
   });
 }
@@ -378,7 +378,7 @@ async function lesenIntern(src, onStep, quad){
   const canvas = enhance(quad ? warp(orig, quad) : orig);
   const r = rasterize(canvas, 2400);
   const d = await call({cmd:'ocr', rgb:r.rgb, width:r.width, height:r.height}, [r.rgb.buffer], onStep);
-  return {tx: d.lines, ms: d.ms, canvas, scan:{orig, quad, auto}};
+  return {tx: d.lines, ms: d.ms, backend: d.backend, canvas, scan:{orig, quad, auto}};
 }
 
 // ---------- Scanner: Ecken finden, entzerren, aufhellen ----------
@@ -477,11 +477,11 @@ function enhance(c){
   g.putImageData(im, 0, 0); return c;
 }
 async function dokument(src, soll, onStep, quad, opts){
-  const {tx: raw, ms, canvas, scan} = await lesen(src, onStep, quad);
+  const {tx: raw, ms, backend, canvas, scan} = await lesen(src, onStep, quad);
   const tx = raw.slice().sort((a,b) => (Math.abs(a.bbox[1]-b.bbox[1]) < 8 ? a.bbox[0]-b.bbox[0] : a.bbox[1]-b.bbox[1]));
   const lines = tx.map(t => t.string);
   const c = classify(lines), m = match((soll||'').trim(), lines);
-  const r = {modul:'document-check', dokumentart:c.art, sicherheit:c.sicherheit, zuschnitt:scan.quad ? (scan.auto ? 'automatisch' : 'manuell') : 'kein', soll:(soll||'').trim() || null, abgleich:m, felder:fields(lines), text:lines, dauer_ms:ms, _canvas:canvas, _tx:tx, _scan:scan};
+  const r = {modul:'document-check', dokumentart:c.art, sicherheit:c.sicherheit, zuschnitt:scan.quad ? (scan.auto ? 'automatisch' : 'manuell') : 'kein', soll:(soll||'').trim() || null, abgleich:m, felder:fields(lines), text:lines, dauer_ms:ms, rechenweg: backend === 'webgpu' ? 'gpu' : 'cpu', _canvas:canvas, _tx:tx, _scan:scan};
   r.erkannt_an = c.gruende;
   if (!opts || opts.pdf !== false) { r.pdf = await makePdf(canvas, tx); r.pdf_name = pdfName(r); }
   return r;
@@ -558,7 +558,7 @@ function showDoc(r){
   const kv = (k, v) => v && v.length ? `<dt>${esc(t(k))}</dt><dd>${v.map(esc).join('<br>')}</dd>` : '';
   $('#d-out').innerHTML = `
     <div class="doctype">${esc(t(r.dokumentart))}</div>
-    <p class="hint" style="margin:0">${esc(r.sicherheit ? t('Erkannt an Schlüsselwörtern im Text, Sicherheit {p} %', {p: Math.round(r.sicherheit*100)}) : t('Keine typischen Schlüsselwörter gefunden'))} · ${esc(t('{n} Textzeilen', {n: r.text.length}))} · ${esc(t('{ms} ms lokal', {ms: r.dauer_ms}))}</p>
+    <p class="hint" style="margin:0">${esc(r.sicherheit ? t('Erkannt an Schlüsselwörtern im Text, Sicherheit {p} %', {p: Math.round(r.sicherheit*100)}) : t('Keine typischen Schlüsselwörter gefunden'))} · ${esc(t('{n} Textzeilen', {n: r.text.length}))} · ${esc(t('{ms} ms lokal', {ms: r.dauer_ms}))} · <span translate="no">${r.rechenweg === 'gpu' ? 'GPU' : 'CPU'}</span></p>
     <div class="verdict ${cls}"><b>${head}</b>${r.soll ? `<span>${esc(t('Soll'))}: ${esc(r.soll)}</span>` : ''}${r.abgleich.bezeichnung ? `<span>${esc(t('Im Dokument steht sie als'))}: ${esc(r.abgleich.bezeichnung)}</span>` : ''}${r.abgleich.fundstelle ? `<span>${esc(t('Fundstelle'))}: „${esc(r.abgleich.fundstelle)}“</span>` : ''}${r.abgleich.grund ? `<span>${esc(grundText(r.abgleich.grund))}</span>` : ''}${r.abgleich.status === 'keine_vorgabe' ? `<span>Tippen Sie eine Nummer an: in der Liste unten oder direkt im Bild oben. Oder geben Sie oben eine Soll-Nummer ein.</span>` : ''}${r.abgleich.aehnlichste ? `<span>${esc(t('Ähnlichste Nummer im Dokument: {wert} ({bez}, {n} Zeichen anders)', {wert: r.abgleich.aehnlichste.wert, bez: r.abgleich.aehnlichste.bezeichnung, n: r.abgleich.aehnlichste.abweichung}))}</span>` : ''}</div>
     <h3>${esc(t('Alle Nummern im Dokument ({n})', {n: f.alle_nummern.length}))}</h3>
     <p class="hint" style="margin-top:0">Antippen (hier oder direkt auf die Zeile im Bild) übernimmt eine Nummer als Soll-Nummer. Die Bezeichnung stammt aus dem Dokument selbst.</p>
